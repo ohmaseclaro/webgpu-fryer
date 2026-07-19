@@ -47,8 +47,9 @@ const array = _array as unknown as (...args: unknown[]) => TslNode;
 // GRID_SIZE, dt in seconds, particle velocities stored in grid units/second.
 
 export const GRID_SIZE = 64;
-export const MAX_PARTICLES = 262144; // 8192 * 32 pre-allocated; runtime slider arrives in plan 01-03
-export const NUM_PARTICLES = 32768; // active count this plan (official example default)
+export const MAX_PARTICLES = 262144; // 8192 * 32 pre-allocated buffer capacity
+export const MIN_PARTICLES = 8192; // runtime slider floor
+export const NUM_PARTICLES = 32768; // default active count (official example default)
 
 const FIXED_POINT_MULTIPLIER = 1e7;
 const STIFFNESS = 50;
@@ -70,10 +71,22 @@ const CORNER_RADIUS_CELLS = 3; // rounded interior corners of the fryer tub
 
 const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
 
+// Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
+// the basin interior's lower ~45%. Only the lattice density changes with the
+// runtime count; the spawned volume never does, so restDensity ∝ count keeps
+// the settled oil level identical at every budget setting.
+const SPAWN_MIN = (WALL_CELLS + 1) / GRID_SIZE;
+const SPAWN_WIDTH = (GRID_SIZE - 2 * (WALL_CELLS + 1)) / GRID_SIZE;
+const INTERIOR_HEIGHT = (GRID_SIZE - 2 * WALL_CELLS) / GRID_SIZE;
+const SPAWN_HEIGHT = 0.45 * INTERIOR_HEIGHT;
+
 type Kernel = TslNode;
 
 export class MlsMpmSimulator {
   readonly particleBuffer: Kernel;
+
+  /** Current active particle count (CPU-known; mirror of numParticlesUniform). */
+  numParticles = NUM_PARTICLES;
 
   readonly numParticlesUniform = uniform(NUM_PARTICLES, 'uint');
   readonly dtUniform = uniform(1 / 60);
@@ -82,6 +95,12 @@ export class MlsMpmSimulator {
   readonly dynamicViscosityUniform = uniform(DYNAMIC_VISCOSITY);
   readonly gravityUniform = uniform(new THREE.Vector3(0, GRAVITY, 0));
   readonly cflFactorUniform = uniform(CFL_FACTOR);
+
+  // Spawn-lattice uniforms so the GPU init kernel adapts to the runtime count
+  // while the spawn volume stays fixed (see SPAWN_* constants).
+  private readonly latticeNxUniform = uniform(1, 'int');
+  private readonly latticeNzUniform = uniform(1, 'int');
+  private readonly latticeSpacingUniform = uniform(new THREE.Vector3());
 
   readonly initKernel: Kernel;
   private readonly clearGridKernel: Kernel;
@@ -134,25 +153,19 @@ export class MlsMpmSimulator {
 
     // --- initKernel: deterministic jittered lattice (research Pattern 4) --
     // Fills the basin interior's lower ~45% (x/z inside the wall band, y from
-    // the floor up). Doubles as the Reset path in plan 01-02.
-    const spawnMin = (WALL_CELLS + 1) / GRID_SIZE;
-    const spawnWidth = (GRID_SIZE - 2 * (WALL_CELLS + 1)) / GRID_SIZE;
-    const interiorHeight = (GRID_SIZE - 2 * WALL_CELLS) / GRID_SIZE;
-    const spawnHeight = 0.45 * interiorHeight;
-    const latticeStep = Math.cbrt((spawnWidth * spawnWidth * spawnHeight) / NUM_PARTICLES);
-    const nx = Math.max(1, Math.round(spawnWidth / latticeStep));
-    const nz = nx;
-    const ny = Math.ceil(NUM_PARTICLES / (nx * nz));
-    const spacing = new THREE.Vector3(spawnWidth / nx, spawnHeight / ny, spawnWidth / nz);
+    // the floor up). Doubles as the Reset path (plan 01-02) and respawns at
+    // any runtime count via the lattice uniforms (plan 01-03).
     const posMin = WALL_CELLS / GRID_SIZE;
     const posMax = (GRID_SIZE - WALL_CELLS) / GRID_SIZE;
 
     this.initKernel = Fn(() => {
       particleGuard();
 
-      const i = int(instanceIndex).mod(int(nx));
-      const k = int(instanceIndex).div(int(nx)).mod(int(nz));
-      const j = int(instanceIndex).div(int(nx * nz));
+      const nx = this.latticeNxUniform;
+      const nz = this.latticeNzUniform;
+      const i = int(instanceIndex).mod(nx);
+      const k = int(instanceIndex).div(nx).mod(nz);
+      const j = int(instanceIndex).div(nx.mul(nz));
       const jitter = vec3(
         hash(instanceIndex),
         hash(instanceIndex.add(uint(1301))),
@@ -161,9 +174,7 @@ export class MlsMpmSimulator {
         .sub(0.5)
         .mul(0.8);
       const latticePos = vec3(float(i), float(j), float(k)).add(0.5).add(jitter);
-      const position = vec3(spawnMin)
-        .add(latticePos.mul(vec3(spacing.x, spacing.y, spacing.z)))
-        .toVar();
+      const position = vec3(SPAWN_MIN).add(latticePos.mul(this.latticeSpacingUniform)).toVar();
 
       const particle = this.particleBuffer.element(instanceIndex);
       particle.get('position').assign(clamp(position, vec3(posMin), vec3(posMax)));
@@ -457,6 +468,46 @@ export class MlsMpmSimulator {
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('g2pKernel');
+
+    this.setParticleCount(NUM_PARTICLES);
+  }
+
+  /**
+   * Runtime particle count (SIM-02 machinery, research Pattern 2). Clamps to
+   * [MIN_PARTICLES, MAX_PARTICLES] (buffers are pre-allocated at MAX — threat
+   * T-01-04), updates the count uniform and per-particle kernel dispatches,
+   * and applies the critical restDensity correction the official example
+   * lacks. Caller must re-run the init kernel (Reset) to respawn cleanly.
+   */
+  setParticleCount(n: number): void {
+    const count = Math.min(MAX_PARTICLES, Math.max(MIN_PARTICLES, Math.round(n)));
+    this.numParticles = count;
+    this.numParticlesUniform.value = count;
+
+    // restDensity ∝ count with the FIXED spawn volume (research Pitfall 2):
+    // keeps the settled oil level identical at every count — load-bearing for
+    // the plan 01-04 budget sweep.
+    this.restDensityUniform.value = 1.5 * (count / 32768);
+
+    this.updateSpawnLattice(count);
+
+    // r185: the backend re-derives the dispatch size from kernel.count on the
+    // next dispatch, and the bounds-check uniform tracks it via onObjectUpdate
+    // (flow's updateDispatchCount() no longer exists — not needed here).
+    for (const kernel of [this.initKernel, this.p2g1Kernel, this.p2g2Kernel, this.g2pKernel]) {
+      kernel.count = count;
+    }
+  }
+
+  /** Recompute the jittered-lattice dims for `n` particles in the fixed spawn volume. */
+  private updateSpawnLattice(n: number): void {
+    const latticeStep = Math.cbrt((SPAWN_WIDTH * SPAWN_WIDTH * SPAWN_HEIGHT) / n);
+    const nx = Math.max(1, Math.round(SPAWN_WIDTH / latticeStep));
+    const nz = nx;
+    const ny = Math.ceil(n / (nx * nz));
+    this.latticeNxUniform.value = nx;
+    this.latticeNzUniform.value = nz;
+    this.latticeSpacingUniform.value.set(SPAWN_WIDTH / nx, SPAWN_HEIGHT / ny, SPAWN_WIDTH / nz);
   }
 
   /** Run the deterministic GPU init pass. Call AFTER `await renderer.init()`. */

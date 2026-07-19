@@ -10,7 +10,7 @@ import { MlsMpmSimulator, NUM_PARTICLES } from '../sim/mlsMpmSimulator';
 export function createParticleView(sim: MlsMpmSimulator): THREE.Points {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3, false));
-  geometry.instanceCount = NUM_PARTICLES; // runtime count slider arrives in plan 01-03
+  geometry.instanceCount = NUM_PARTICLES; // kept in sync with the runtime count slider by main.ts
 
   const material = new THREE.PointsNodeMaterial();
   const particle = sim.particleBuffer.element(instanceIndex);

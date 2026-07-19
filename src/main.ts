@@ -80,16 +80,34 @@ async function main(): Promise<void> {
 
   const sim = new MlsMpmSimulator();
   await sim.init(renderer); // deterministic GPU init pass (after renderer.init())
-  scene.add(createParticleView(sim));
+  const particleView = createParticleView(sim);
+  scene.add(particleView);
 
   // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
   const timeControl = new TimeControl();
 
-  // SIM-04/SIM-05: pause / time scale / step / reset + debug tunables.
-  createPanel({
+  // Pitfall 6: Safari may lack timestamp-query — honest CPU-timing fallback.
+  const hasTimestampQuery = renderer.hasFeature('timestamp-query');
+
+  // SIM-02 machinery: apply a runtime count to sim + view, then respawn so the
+  // new count starts from the deterministic lattice (restDensity already
+  // corrected inside setParticleCount — oil level stays put).
+  const applyParticleCount = (n: number): void => {
+    sim.setParticleCount(n);
+    (particleView.geometry as THREE.InstancedBufferGeometry).instanceCount = sim.numParticles;
+    void timeControl.reset(renderer, sim.initKernel);
+  };
+
+  // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
+  // particle-count slider + readouts, debug tunables.
+  const panel = createPanel({
+    renderer,
     timeControl,
     reset: () => timeControl.reset(renderer, sim.initKernel),
     cflFactorUniform: sim.cflFactorUniform,
+    hasTimestampQuery,
+    initialParticleCount: sim.numParticles,
+    setParticleCount: applyParticleCount,
   });
 
   if (import.meta.env.DEV) {
@@ -102,6 +120,13 @@ async function main(): Promise<void> {
     (window as unknown as Record<string, unknown>).__uatTime = () => ({
       paused: timeControl.paused,
       timeScale: timeControl.timeScale,
+    });
+    (window as unknown as Record<string, unknown>).__uatHud = () => ({
+      simMs: panel.readouts.simMs,
+      particles: panel.readouts.particles,
+      hasTimestampQuery,
+      restDensity: sim.restDensityUniform.value,
+      simNumParticles: sim.numParticles,
     });
   }
 
@@ -116,11 +141,20 @@ async function main(): Promise<void> {
     // The controller grants 0-2 fixed steps per frame; each granted step sets
     // the dt uniform and runs the 5-kernel chain via sim.step. main.ts stays
     // the sole renderer.compute caller (research responsibility map).
+    const cpuSimStart = performance.now();
     timeControl.update((dt) => sim.step(renderer, dt));
+    if (!hasTimestampQuery) {
+      // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
+      panel.readouts.simMs = performance.now() - cpuSimStart;
+    }
     renderer.render(scene, camera);
-    // trackTimestamp requires draining the query pool; HUD readout arrives in plan 01-03.
-    if (renderer.hasFeature('timestamp-query')) {
-      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE);
+    panel.stats.update();
+    // UI-03 sim-ms readout: drain the compute query pool and surface the GPU
+    // compute-pass time (research-verified r185 API).
+    if (hasTimestampQuery) {
+      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE).then(() => {
+        panel.readouts.simMs = renderer.info.compute.timestamp;
+      });
       void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER);
     }
   });

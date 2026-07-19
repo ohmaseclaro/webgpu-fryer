@@ -7,6 +7,7 @@ import {
   array as _array,
   atomicAdd,
   atomicLoad,
+  atomicMax,
   atomicStore,
   clamp,
   float,
@@ -18,6 +19,7 @@ import {
   mat3 as _mat3,
   max,
   pow,
+  select,
   step,
   struct,
   uint,
@@ -71,6 +73,23 @@ const CORNER_RADIUS_CELLS = 3; // rounded interior corners of the fryer tub
 
 const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
 
+// Diagnostics fixed-point scales (research Pattern 7). Speeds are CFL-bounded
+// to ~cflFactor/dt ≈ 24 grid units/s, so ×1e4 stays far under i32 range.
+// Heights are in [0,1]; ×4096 keeps the MAX_PARTICLES sum (262144 × 4096 ≈
+// 1.07e9) under the i32 max of ~2.15e9.
+const DIAG_SPEED_SCALE = 1e4;
+const DIAG_HEIGHT_SCALE = 4096;
+
+/** Decoded diagnostics sample (SIM-03 objective stability numbers). */
+export interface DiagSample {
+  /** Max particle speed in grid units/s. */
+  maxV: number;
+  /** Particles whose position/velocity contains NaN — must be 0. */
+  nanCount: number;
+  /** Center-of-mass height in normalized [0,1] units — flat trend = no drift. */
+  comHeight: number;
+}
+
 // Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
 // the basin interior's lower ~45%. Only the lattice density changes with the
 // runtime count; the spawned volume never does, so restDensity ∝ count keeps
@@ -107,6 +126,13 @@ export class MlsMpmSimulator {
   private readonly latticeSpacingUniform = uniform(new THREE.Vector3());
 
   readonly initKernel: Kernel;
+  /** Tiny clear pass for the diagnostics stats buffer (run before diagReduce). */
+  readonly diagClearKernel: Kernel;
+  /** Reduction over active particles into the ~16-byte stats buffer. */
+  readonly diagReduceKernel: Kernel;
+  /** Storage attribute of the stats buffer — the ONLY buffer that ever
+   * crosses to the CPU (via renderer.getArrayBufferAsync, throttled). */
+  readonly diagAttribute: THREE.StorageBufferAttribute;
   private readonly clearGridKernel: Kernel;
   private readonly p2g1Kernel: Kernel;
   private readonly p2g2Kernel: Kernel;
@@ -451,8 +477,16 @@ export class MlsMpmSimulator {
         ),
       );
 
-      // soft force keeping particles inside the rounded-corner tub interior
-      const innerBox = vec3((GRID_SIZE / 2 - WALL_CELLS - CORNER_RADIUS_CELLS) / GRID_SIZE);
+      // Soft force keeping particles inside the rounded-corner tub interior.
+      // The soft surface sits 1 cell INSIDE the hard position clamp (official
+      // example keeps the same strict ordering: soft faces at 3 cells, hard
+      // clamp at 1). With both at the same 2-cell planes, corner-wedged
+      // particles get a persistent diagonal push the hard clamp blocks them
+      // from responding to — velocities ratchet to the CFL cap at rest
+      // (found via the plan 01-03 diagnostics readback: maxV pinned at 24).
+      const innerBox = vec3(
+        (GRID_SIZE / 2 - (WALL_CELLS + 1) - CORNER_RADIUS_CELLS) / GRID_SIZE,
+      );
       const innerRadius = float(CORNER_RADIUS_CELLS / GRID_SIZE);
       const posNext = particlePosition
         .add(particleVelocity.mul(this.dtUniform).mul(2.0))
@@ -479,7 +513,69 @@ export class MlsMpmSimulator {
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('g2pKernel');
 
+    // --- diagnostics: reduction into a tiny atomic stats buffer -----------
+    // (research Pattern 7 — makes SIM-03's soak objectively measurable.)
+    const diagStruct = struct({
+      maxV: { type: 'int', atomic: true },
+      nanCount: { type: 'int', atomic: true },
+      heightSum: { type: 'int', atomic: true },
+    });
+    // Count 2, not 1: r185's WGSLNodeBuilder.isCustomStruct declares a
+    // 1-element struct buffer as a bare (unindexable) struct — .element(0)
+    // then fails WGSL compilation ("cannot index type 'StructType'"). Two
+    // elements force the array<struct> declaration; only element 0 is used.
+    const diagBuffer = instancedArray(2, diagStruct);
+    this.diagAttribute = diagBuffer.value as THREE.StorageBufferAttribute;
+
+    this.diagClearKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(1)), () => {
+        Return();
+      });
+      const d = diagBuffer.element(0);
+      atomicStore(d.get('maxV'), 0);
+      atomicStore(d.get('nanCount'), 0);
+      atomicStore(d.get('heightSum'), 0);
+    })()
+      .compute(1, [1, 1, 1])
+      .setName('diagClearKernel');
+
+    this.diagReduceKernel = Fn(() => {
+      particleGuard();
+
+      const particle = this.particleBuffer.element(instanceIndex);
+      const position = particle.get('position').toConst('position');
+      const velocity = particle.get('velocity').toConst('velocity');
+      const speed = velocity.length().toConst('speed');
+      const d = diagBuffer.element(0);
+
+      // max |v| via fixed-point atomicMax
+      atomicMax(d.get('maxV'), int(speed.mul(DIAG_SPEED_SCALE)));
+
+      // NaN flag: NaN != NaN. One checksum covers position + velocity.
+      const checksum = position.x
+        .add(position.y)
+        .add(position.z)
+        .add(speed)
+        .toConst('checksum');
+      atomicAdd(d.get('nanCount'), select(checksum.notEqual(checksum), int(1), int(0)));
+
+      // center-of-mass height: fixed-point sum of particle heights
+      atomicAdd(d.get('heightSum'), int(position.y.mul(DIAG_HEIGHT_SCALE).add(0.5)));
+    })()
+      .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('diagReduceKernel');
+
     this.setParticleCount(NUM_PARTICLES);
+  }
+
+  /** Decode a getArrayBufferAsync readback of diagAttribute (i32 layout). */
+  decodeDiagnostics(buffer: ArrayBuffer): DiagSample {
+    const ints = new Int32Array(buffer);
+    return {
+      maxV: ints[0] / DIAG_SPEED_SCALE,
+      nanCount: ints[1],
+      comHeight: ints[2] / DIAG_HEIGHT_SCALE / this.numParticles,
+    };
   }
 
   /**
@@ -504,7 +600,13 @@ export class MlsMpmSimulator {
     // r185: the backend re-derives the dispatch size from kernel.count on the
     // next dispatch, and the bounds-check uniform tracks it via onObjectUpdate
     // (flow's updateDispatchCount() no longer exists — not needed here).
-    for (const kernel of [this.initKernel, this.p2g1Kernel, this.p2g2Kernel, this.g2pKernel]) {
+    for (const kernel of [
+      this.initKernel,
+      this.p2g1Kernel,
+      this.p2g2Kernel,
+      this.g2pKernel,
+      this.diagReduceKernel,
+    ]) {
       kernel.count = count;
     }
   }

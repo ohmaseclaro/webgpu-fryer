@@ -27,6 +27,9 @@ export interface Panel {
   stats: Stats;
   /** Live readouts mutated by the frame loop; lil-gui listens. */
   readouts: { simMs: number; particles: number };
+  /** Diagnostics mirror (Debug folder read-only fields) fed by the throttled
+   * GPU readback in main.ts. */
+  diagnostics: { maxV: number; nanCount: number; comHeight: number };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
 }
@@ -83,7 +86,13 @@ export function createPanel({
   const debugFolder = gui.addFolder('Debug');
   debugFolder.add(velocityView, 'visible').name('Velocity field');
   debugFolder.add(cflFactorUniform, 'value', 0.1, 1, 0.05).name('cflFactor');
+
+  // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
+  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0 };
+  debugFolder.add(diagnostics, 'maxV').decimals(4).listen().disable();
+  debugFolder.add(diagnostics, 'nanCount').listen().disable();
+  debugFolder.add(diagnostics, 'comHeight').decimals(4).listen().disable();
   debugFolder.close();
 
-  return { gui, stats, readouts, debugFolder };
+  return { gui, stats, readouts, diagnostics, debugFolder };
 }

@@ -127,6 +127,9 @@ async function main(): Promise<void> {
       paused: timeControl.paused,
       timeScale: timeControl.timeScale,
     });
+    (window as unknown as Record<string, unknown>).__uatDiag = () => ({
+      ...panel.diagnostics,
+    });
     (window as unknown as Record<string, unknown>).__uatHud = () => ({
       simMs: panel.readouts.simMs,
       particles: panel.readouts.particles,
@@ -142,6 +145,34 @@ async function main(): Promise<void> {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
+  // SIM-03 diagnostics (research Pattern 7): every ~30 frames (with a ~0.45s
+  // floor so 120 Hz displays still sample ~2/s), clear + reduce into the tiny
+  // stats buffer, then fire a NON-blocking readback — only these ~16 bytes
+  // ever cross to the CPU, never particle buffers. Seed of the project-wide
+  // async-readback pattern.
+  let diagFrame = 0;
+  let diagLastSample = 0;
+  let diagInFlight = false;
+  const sampleDiagnostics = (): void => {
+    renderer.compute(sim.diagClearKernel);
+    renderer.compute(sim.diagReduceKernel);
+    diagInFlight = true;
+    renderer
+      .getArrayBufferAsync(sim.diagAttribute)
+      .then((buffer) => {
+        const d = sim.decodeDiagnostics(buffer);
+        panel.diagnostics.maxV = d.maxV;
+        panel.diagnostics.nanCount = d.nanCount;
+        panel.diagnostics.comHeight = d.comHeight;
+        console.log(
+          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)}`,
+        );
+      })
+      .finally(() => {
+        diagInFlight = false;
+      });
+  };
+
   renderer.setAnimationLoop(() => {
     controls.update();
     // The controller grants 0-2 fixed steps per frame; each granted step sets
@@ -152,6 +183,12 @@ async function main(): Promise<void> {
     if (!hasTimestampQuery) {
       // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
       panel.readouts.simMs = performance.now() - cpuSimStart;
+    }
+    diagFrame++;
+    if (diagFrame >= 30 && !diagInFlight && performance.now() - diagLastSample >= 450) {
+      diagFrame = 0;
+      diagLastSample = performance.now();
+      sampleDiagnostics();
     }
     renderer.render(scene, camera);
     panel.stats.update();

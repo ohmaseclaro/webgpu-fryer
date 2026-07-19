@@ -51,9 +51,23 @@ const array = _array as unknown as (...args: unknown[]) => TslNode;
 export const GRID_SIZE = 64;
 export const MAX_PARTICLES = 262144; // 8192 * 32 pre-allocated buffer capacity
 export const MIN_PARTICLES = 8192; // runtime slider floor
-export const NUM_PARTICLES = 32768; // default active count (official example default)
+export const NUM_PARTICLES = 32768; // restDensity reference count (official example default)
+/** Measured 60fps particle budget on the target Mac (plan 01-04 sweep — see
+ * BUDGET.md): every tested count up to the full pre-allocated buffer holds
+ * 60fps (worst-case sim step 9.1ms p90 vs the 13.3ms 20%-headroom bound), so
+ * the budget cap is MAX_PARTICLES — the allocation, not the GPU. */
+export const DEFAULT_PARTICLE_COUNT = 262144;
 
-const FIXED_POINT_MULTIPLIER = 1e7;
+// 1e6, not the official example's 1e7: at 262144 particles (restDensity 12,
+// ~11 particles/cell) the encoded velocity-momentum sums exceed i32 range
+// during the energetic spawn collapse (|v| -> CFL cap 24; 24e7 x ~10
+// contributions > 2.1e9), leaving a permanently CFL-pinned jittering rest
+// state (research Pitfall 4). Measured in plan 01-04: at 1e7 rest maxV pins
+// at 23-24 and the oil level drops (comHeight 0.032 vs the 0.042 trend);
+// halving contributions (cflFactor 0.2) restores both, confirming overflow.
+// 1e6 gives 10x headroom (+/-2147 decoded); quantization (1e-6) stays orders
+// of magnitude below the ~8.5 grid-units/s rest noise floor.
+const FIXED_POINT_MULTIPLIER = 1e6;
 const STIFFNESS = 50;
 const REST_DENSITY = 1.5;
 const DYNAMIC_VISCOSITY = 0.1;
@@ -109,9 +123,9 @@ export class MlsMpmSimulator {
   readonly cellBufferFloat: Kernel;
 
   /** Current active particle count (CPU-known; mirror of numParticlesUniform). */
-  numParticles = NUM_PARTICLES;
+  numParticles = DEFAULT_PARTICLE_COUNT;
 
-  readonly numParticlesUniform = uniform(NUM_PARTICLES, 'uint');
+  readonly numParticlesUniform = uniform(DEFAULT_PARTICLE_COUNT, 'uint');
   readonly dtUniform = uniform(1 / 60);
   readonly stiffnessUniform = uniform(STIFFNESS);
   readonly restDensityUniform = uniform(REST_DENSITY);
@@ -565,7 +579,7 @@ export class MlsMpmSimulator {
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('diagReduceKernel');
 
-    this.setParticleCount(NUM_PARTICLES);
+    this.setParticleCount(DEFAULT_PARTICLE_COUNT);
   }
 
   /** Decode a getArrayBufferAsync readback of diagAttribute (i32 layout). */

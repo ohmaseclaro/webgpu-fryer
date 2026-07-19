@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { instanceIndex, mix, smoothstep, vec3 } from 'three/tsl';
-import { MlsMpmSimulator, NUM_PARTICLES } from '../sim/mlsMpmSimulator';
+import { MlsMpmSimulator } from '../sim/mlsMpmSimulator';
 
 /**
  * Debug points view: pure consumer of the particle storage buffer
@@ -10,7 +10,7 @@ import { MlsMpmSimulator, NUM_PARTICLES } from '../sim/mlsMpmSimulator';
 export function createParticleView(sim: MlsMpmSimulator): THREE.Points {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3, false));
-  geometry.instanceCount = NUM_PARTICLES; // kept in sync with the runtime count slider by main.ts
+  geometry.instanceCount = sim.numParticles; // kept in sync with the runtime count slider by main.ts
 
   const material = new THREE.PointsNodeMaterial();
   const particle = sim.particleBuffer.element(instanceIndex);

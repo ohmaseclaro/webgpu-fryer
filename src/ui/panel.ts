@@ -116,6 +116,15 @@ export function createPanel({
       readouts.particles = n;
     });
 
+  // REND-02: live surface/particle toggle — promoted to the physical tier
+  // (02-04): switching how the oil LOOKS is a primary control, not a debug
+  // aid. Drives the main.ts frame-loop branch (particle mode = zero SSF cost).
+  const renderMode = { mode: surface.initialMode };
+  gui
+    .add(renderMode, 'mode', ['surface', 'particles'])
+    .name('Render mode')
+    .onChange((m: 'surface' | 'particles') => surface.setMode(m));
+
   gui.add(readouts, 'particles').name('particles').listen().disable();
   gui
     .add(readouts, 'simMs')
@@ -126,13 +135,6 @@ export function createPanel({
 
   const debugFolder = gui.addFolder('Debug');
 
-  // REND-02: live surface/particle toggle. Drives the main.ts frame-loop
-  // branch — in particle mode the SSF passes are skipped entirely.
-  const renderMode = { mode: surface.initialMode };
-  debugFolder
-    .add(renderMode, 'mode', ['surface', 'particles'])
-    .name('Render mode')
-    .onChange((m: 'surface' | 'particles') => surface.setMode(m));
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)
     .name('spriteRadius');
@@ -152,6 +154,13 @@ export function createPanel({
     .add(ssf, 'scale', 0.25, 2, 0.05)
     .name('ssfScale')
     .onChange((s: number) => surface.fluidSurface.setScale(s));
+  // Golden-oil look knobs (research A6 — artistic, verified visually).
+  debugFolder
+    .add(surface.fluidSurface.absorptionDensityUniform, 'value', 0, 5, 0.05)
+    .name('absorptionDensity');
+  debugFolder
+    .add(surface.fluidSurface.refractionStrengthUniform, 'value', 0, 0.5, 0.005)
+    .name('refractionStrength');
 
   debugFolder.add(velocityView, 'visible').name('Velocity field');
   debugFolder.add(tempSliceView, 'visible').name('Temperature slice');

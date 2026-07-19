@@ -11,15 +11,20 @@ import {
   clamp,
   cross,
   dot,
+  exp,
   float,
   instanceIndex,
   int,
   ivec2,
   max,
   min,
+  mix,
   normalize,
+  pmremTexture,
   positionGeometry,
   pow,
+  reflect,
+  refract,
   screenCoordinate,
   screenUV,
   sqrt,
@@ -58,9 +63,11 @@ const DEPTH_CLEAR = 1e6;
 const BACKGROUND_DEPTH = 1e4;
 /** Dynamic filter radius cap (Splash fluidRender.ts L54). */
 const MAX_FILTER_SIZE = 50;
-/** Keep in sync with the sun in main.ts — preview lighting only; the real
- * golden composite (02-04) owns final lighting. */
+/** Keep in sync with the sun in main.ts — drives the composite specular. */
 const SUN_DIR = new THREE.Vector3(2.5, 4, 1.5).normalize();
+/** Oil IOR 1.47 → Schlick F0 = ((1.47−1)/(1.47+1))² ≈ 0.036. */
+const F0 = 0.036;
+const IOR_ETA = 1 / 1.47;
 
 export class FluidSurface {
   /** SSF target scale relative to canvas CSS pixels (Debug knob). */
@@ -89,8 +96,14 @@ export class FluidSurface {
   /** 1/P[0][0], 1/P[1][1] — view-position reconstruction from linear depth. */
   private readonly invP00Uniform = uniform(1);
   private readonly invP11Uniform = uniform(1);
-  /** Sun direction in view space (preview lambert/specular). */
+  /** Sun direction in view space (composite specular). */
   private readonly lightDirViewUniform = uniform(new THREE.Vector3(0, 1, 0));
+  /** View→world rotation (reflection direction into the environment). */
+  private readonly cameraToWorldUniform = uniform(new THREE.Matrix3());
+  /** Scene camera near/far — linearizes sceneRT's perspective depth for the
+   * wall-occlusion compare. */
+  private readonly cameraNearUniform = uniform(0.01);
+  private readonly cameraFarUniform = uniform(10);
 
   /** Basin scene (color + depth) — refraction/occlusion source for the
    * 02-04 golden composite; the preview composite reads its color. */
@@ -117,6 +130,14 @@ export class FluidSurface {
    * verification aid; harmless to keep — costs one select). */
   readonly debugThicknessUniform = uniform(0);
 
+  // Golden-oil look knobs (research A6: artistic, verified visually in UAT).
+  /** Beer–Lambert density multiplier on sigmaGold = (0.12, 0.55, 1.6). */
+  readonly absorptionDensityUniform = uniform(1);
+  /** Refraction UV-offset scale. Splash's 3 lives in its ~64-unit world
+   * (view-space exit-point projection); the same trick in our [0,1] world
+   * rescales to ~3/64 ≈ 0.05 (structural world-scale rescale, Pitfall 1). */
+  readonly refractionStrengthUniform = uniform(0.05);
+
   private readonly spriteScene: THREE.Scene;
   private readonly thicknessScene: THREE.Scene;
   private readonly spriteGeometry: THREE.InstancedBufferGeometry;
@@ -140,7 +161,11 @@ export class FluidSurface {
   private readonly clearColor = new THREE.Color(DEPTH_CLEAR, DEPTH_CLEAR, DEPTH_CLEAR);
   private readonly prevClearColor = new THREE.Color();
 
-  constructor(sim: MlsMpmSimulator) {
+  /**
+   * @param envTexture PMREM texture for oil reflections (RoomEnvironment,
+   *   generated in main.ts). null → procedural gradient fallback (A7).
+   */
+  constructor(sim: MlsMpmSimulator, envTexture: THREE.Texture | null = null) {
     // --- Render targets (allocated once; sized via resize()) --------------
     this.sceneRT = new THREE.RenderTarget(1, 1, { depthBuffer: true });
     const sceneDepth = new THREE.DepthTexture(1, 1);
@@ -455,12 +480,11 @@ export class FluidSurface {
     this.filterQuad2DA = new THREE.QuadMesh(makeFilterMaterial(this.depthRT.texture, '2d'));
     this.filterQuad2DB = new THREE.QuadMesh(makeFilterMaterial(this.tmpRT.texture, '2d'));
 
-    // --- Shaded-normals preview composite (task 2) ------------------------
-    // Reconstructs view position from the SMOOTHED depth, builds normals
-    // with the edge-robust fwd/bwd difference select (Splash fluid.wgsl
-    // L88-96 — kept as-is by 02-04's golden composite), shades with a simple
-    // lambert + specular. Reads via textureLoad (no float32-filterable dep);
-    // backgrounds show the basin scene.
+    // --- Golden-oil composite (task 2) ------------------------------------
+    // Single QuadMesh pass to screen: view position from the SMOOTHED depth,
+    // edge-robust fwd/bwd difference-select normals (02-03, kept as-is),
+    // then refraction into sceneRT, Beer–Lambert golden absorption, Fresnel
+    // (oil IOR 1.47), specular, wall-depth occlusion, environment reflection.
     const compositeMaterial = new THREE.MeshBasicNodeMaterial();
     compositeMaterial.depthTest = false;
     compositeMaterial.depthWrite = false;
@@ -471,7 +495,19 @@ export class FluidSurface {
       const outColor = vec3(
         (textureLoad(this.sceneRT.texture, coord) as TslNode).rgb,
       ).toVar('outColor');
-      If(d.lessThan(BACKGROUND_DEPTH), () => {
+      // Wall occlusion: positive view depth of the basin scene at this pixel.
+      // Where a wall sits in FRONT of the fluid (filter bleed at silhouettes;
+      // the depth-only occluder handles the bulk), keep the scene color.
+      const sceneDepthRaw = (
+        textureLoad(this.sceneRT.depthTexture as THREE.DepthTexture, coord) as TslNode
+      ).r.toVar('sceneDepthRaw');
+      const near = this.cameraNearUniform;
+      const far = this.cameraFarUniform;
+      const sceneViewDepth = near
+        .mul(far)
+        .div(far.sub(sceneDepthRaw.mul(far.sub(near))))
+        .toVar('sceneViewDepth');
+      If(d.lessThan(BACKGROUND_DEPTH).and(sceneViewDepth.greaterThan(d)), () => {
         // View position from positive linear depth for a standard perspective
         // projection (fluid.wgsl computeViewPosFromUVDepth, simplified):
         // x = ndc.x·d/P00, y = ndc.y·d/P11, z = -d; uv is top-left origin.
@@ -509,19 +545,77 @@ export class FluidSurface {
         const normal = normalize(cross(ddx, ddy)).negate().toVar('normal');
 
         const rayDir = normalize(surfacePos).toVar('rayDir');
+        // .level(0): explicit-LOD sample — textureSample (implicit derivatives)
+        // is illegal in this non-uniform branch (WGSL derivative_uniformity).
+        const thickness = (texture(this.thicknessRT.texture, uv) as TslNode)
+          .level(0)
+          .r.toVar('thickness');
+
+        // Fresnel Schlick, F0 = 0.036 (oil IOR 1.47).
+        const cosTheta = max(dot(normal, rayDir.negate()), 0).toVar('cosTheta');
+        const fresnel = clamp(
+          float(F0).add(float(1 - F0).mul(pow(float(1).sub(cosTheta), 5))),
+          0,
+          1,
+        ).toVar('fresnel');
+
+        // Refraction: sample the basin scene at a thickness-scaled UV offset
+        // along the refracted ray (Splash's offset trick, world-rescaled).
+        const refrDir = (refract as TslNode)(rayDir, normal, IOR_ETA).toVar('refrDir');
+        const refrUV = clamp(
+          uv.add(refrDir.xy.mul(thickness).mul(this.refractionStrengthUniform)),
+          0,
+          1,
+        ).toVar('refrUV');
+        const background = vec3(
+          (texture(this.sceneRT.texture, refrUV) as TslNode).level(0).rgb,
+        ).toVar('background');
+
+        // Beer–Lambert golden absorption: blue ≫ green ≫ red → golden transmit.
+        const sigmaGold = vec3(0.12, 0.55, 1.6)
+          .mul(this.absorptionDensityUniform)
+          .toVar('sigmaGold');
+        const transmittance = exp(sigmaGold.mul(thickness).negate()).toVar('trans');
+        // In-scatter: absorbed light re-emerges as golden body color — without
+        // this, absorption over the dark basin can only go muddy, never gold.
+        const scatter = float(1)
+          .sub(exp(sigmaGold.g.mul(thickness).negate()))
+          .toVar('scatter');
+        const refracted = background
+          .mul(transmittance)
+          .add(vec3(0.72, 0.46, 0.1).mul(scatter))
+          .toVar('refracted');
+
+        // Environment reflection: RoomEnvironment PMREM (or gradient fallback).
+        const reflDirView = (reflect as TslNode)(rayDir, normal).toVar('reflDirView');
+        const reflDirWorld = (this.cameraToWorldUniform as TslNode)
+          .mul(reflDirView)
+          .toVar('reflDirWorld');
+        const reflColor = (
+          envTexture !== null
+            ? // explicit level 0: outside a lighting context there is no
+              // builder.context.getTextureLevel — null level crashes setup.
+              vec3((pmremTexture as TslNode)(envTexture, reflDirWorld, float(0)))
+            : mix(
+                vec3(0.28, 0.24, 0.2),
+                vec3(0.82, 0.88, 0.98),
+                clamp(reflDirWorld.y.mul(0.5).add(0.5), 0, 1),
+              )
+        ).toVar('reflColor');
+
+        // Specular glint from the fixed sun.
         const lightDir = this.lightDirViewUniform;
-        const diffuse = max(dot(normal, lightDir), 0).toVar('diffuse');
         const halfVec = normalize((lightDir as TslNode).sub(rayDir)).toVar('halfVec');
-        const specular = pow(max(dot(halfVec, normal), 0), 120).mul(0.45);
-        const base = vec3(0.72, 0.5, 0.12); // golden-oil placeholder tint
+        const specular = pow(max(dot(halfVec, normal), 0), 300).toVar('specular');
+
         outColor.assign(
-          clamp(base.mul(diffuse.mul(0.75).add(0.22)).add(vec3(specular)), 0, 1),
+          mix(refracted, reflColor, fresnel).add(vec3(specular)),
         );
       });
       // Task-1 debug: visualize the blurred thickness (bilinear half-res
       // upscale — r16float is filterable, screenUV orientation matches RT).
       If(this.debugThicknessUniform.greaterThan(0.5), () => {
-        const th = (texture(this.thicknessRT.texture, uv) as TslNode).r;
+        const th = (texture(this.thicknessRT.texture, uv) as TslNode).level(0).r;
         outColor.assign(vec3(th));
       });
       return vec4(outColor, 1);
@@ -568,6 +662,9 @@ export class FluidSurface {
     this.invP00Uniform.value = 1 / pe[0];
     this.invP11Uniform.value = 1 / pe[5];
     this.lightDirViewUniform.value.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
+    this.cameraToWorldUniform.value.setFromMatrix4(camera.matrixWorld);
+    this.cameraNearUniform.value = camera.near;
+    this.cameraFarUniform.value = camera.far;
   }
 
   /** Surface-mode frame: sceneRT → depth sprites → composite to screen.

@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
@@ -94,10 +95,22 @@ async function main(): Promise<void> {
   const tempSliceView = createTempSliceView(sim);
   scene.add(tempSliceView);
 
+  // REND-01: environment for oil reflections — RoomEnvironment PMREM
+  // (zero-asset). On failure (research A7) fall back to the composite's
+  // procedural gradient by passing null.
+  let envTexture: THREE.Texture | null = null;
+  try {
+    const pmremGen = new THREE.PMREMGenerator(renderer);
+    envTexture = pmremGen.fromScene(new RoomEnvironment()).texture;
+    pmremGen.dispose();
+  } catch (err) {
+    console.warn('RoomEnvironment PMREM failed — gradient env fallback', err);
+  }
+
   // REND-01/REND-02: screen-space fluid surface. The mode toggle is a
   // frame-loop BRANCH (research Pattern 6): particle mode renders the scene
   // straight to screen and encodes ZERO SSF passes.
-  const fluidSurface = new FluidSurface(sim);
+  const fluidSurface = new FluidSurface(sim, envTexture);
   fluidSurface.resize(window.innerWidth, window.innerHeight);
   type RenderMode = 'surface' | 'particles';
   const renderMode = { mode: 'surface' as RenderMode };

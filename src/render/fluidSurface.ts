@@ -23,6 +23,7 @@ import {
   screenCoordinate,
   screenUV,
   sqrt,
+  texture,
   textureLoad,
   uniform,
   varying,
@@ -102,10 +103,28 @@ export class FluidSurface {
   private readonly depthRT: THREE.RenderTarget;
   /** Ping-pong partner for the separable filter passes (r32float, no depth). */
   private readonly tmpRT: THREE.RenderTarget;
+  /** Accumulated fluid thickness (r16float — HalfFloatType sidesteps the
+   * float32-blendable feature for additive blending, exactly as Splash does).
+   * HALF the SSF resolution (thicknessDivisor, perf-ladder step 3 knob). */
+  private readonly thicknessRT: THREE.RenderTarget;
+  /** Ping-pong partner for the separable thickness Gaussian blur. */
+  private readonly thicknessTmpRT: THREE.RenderTarget;
+
+  /** Thickness target divisor relative to SSF res (2 = half; ladder: 4). */
+  thicknessDivisor = 2;
+
+  /** Debug: composite shows the blurred thickness as grayscale (Task 1
+   * verification aid; harmless to keep — costs one select). */
+  readonly debugThicknessUniform = uniform(0);
 
   private readonly spriteScene: THREE.Scene;
+  private readonly thicknessScene: THREE.Scene;
   private readonly spriteGeometry: THREE.InstancedBufferGeometry;
   private readonly compositeQuad: THREE.QuadMesh;
+  /** Thickness Gaussian blur passes: X (thicknessRT→thicknessTmpRT),
+   * Y (thicknessTmpRT→thicknessRT). */
+  private readonly thicknessBlurQuadX: THREE.QuadMesh;
+  private readonly thicknessBlurQuadY: THREE.QuadMesh;
   /** Narrow-range filter passes: X (depthRT→tmpRT), Y (tmpRT→depthRT),
    * 2D A (depthRT→tmpRT), 2D B (tmpRT→depthRT). */
   private readonly filterQuadX: THREE.QuadMesh;
@@ -137,6 +156,20 @@ export class FluidSurface {
     this.tmpRT = new THREE.RenderTarget(1, 1, {
       format: THREE.RedFormat,
       type: THREE.FloatType,
+      depthBuffer: false,
+    });
+
+    // r16float: additive-blendable in core WebGPU (no float32-blendable) and
+    // sampler-filterable — the composite samples it bilinearly so the half-res
+    // upscale stays smooth.
+    this.thicknessRT = new THREE.RenderTarget(1, 1, {
+      format: THREE.RedFormat,
+      type: THREE.HalfFloatType,
+      depthBuffer: false,
+    });
+    this.thicknessTmpRT = new THREE.RenderTarget(1, 1, {
+      format: THREE.RedFormat,
+      type: THREE.HalfFloatType,
       depthBuffer: false,
     });
 
@@ -211,6 +244,83 @@ export class FluidSurface {
       }
     });
     this.spriteScene.add(occluder);
+
+    // --- Thickness pass: same billboards, half-res additive ----------------
+    // Splash thicknessMap.wgsl: each sprite adds 0.05·sqrt(1−r²) into an
+    // r16float target with additive blending, no depth test (all fluid
+    // contributes, walls handled by the composite's scene-depth occlusion).
+    // Fresh TSL nodes (varyings are per-material graphs — do not share).
+    const thicknessMaterial = new THREE.MeshBasicNodeMaterial();
+    thicknessMaterial.fog = false;
+    thicknessMaterial.transparent = true;
+    // Additive "src one, dst one" (Splash thicknessMap). NOT THREE's
+    // AdditiveBlending: that uses srcFactor=SrcAlpha, which Dawn rejects on an
+    // r-only target ("reading alpha but it is missing from fragment output").
+    thicknessMaterial.blending = THREE.CustomBlending;
+    thicknessMaterial.blendEquation = THREE.AddEquation;
+    thicknessMaterial.blendSrc = THREE.OneFactor;
+    thicknessMaterial.blendDst = THREE.OneFactor;
+    thicknessMaterial.depthTest = false;
+    thicknessMaterial.depthWrite = false;
+    {
+      const tViewCenter = (cameraViewMatrix as TslNode).mul(
+        vec4(particle.get('position'), 1),
+      ).xyz;
+      const vTCorner: TslNode = varying((positionGeometry as TslNode).xy.mul(2));
+      const tCornerOffset = vec3(
+        (positionGeometry as TslNode).xy.mul(this.spriteRadiusUniform.mul(2)),
+        0,
+      );
+      (thicknessMaterial as TslNode).vertexNode = (
+        cameraProjectionMatrix as TslNode
+      ).mul(vec4(tViewCenter.add(tCornerOffset), 1));
+      thicknessMaterial.colorNode = Fn(() => {
+        const r2 = vTCorner.dot(vTCorner).toVar('r2');
+        Discard(r2.greaterThan(1));
+        return vec4(sqrt(float(1).sub(r2)).mul(0.05), 0, 0, 1);
+      })();
+    }
+    const thicknessSprites = new THREE.Mesh(geometry, thicknessMaterial);
+    thicknessSprites.frustumCulled = false;
+    this.thicknessScene = new THREE.Scene();
+    this.thicknessScene.add(thicknessSprites);
+
+    // Separable 15-tap Gaussian blur (ONE X+Y round, Splash's schedule),
+    // ping-pong at the thickness resolution.
+    const makeThicknessBlur = (
+      srcTexture: THREE.Texture,
+      dir: 'x' | 'y',
+    ): THREE.MeshBasicNodeMaterial => {
+      const m = new THREE.MeshBasicNodeMaterial();
+      m.depthTest = false;
+      m.depthWrite = false;
+      m.fog = false;
+      (m as TslNode).fragmentNode = Fn(() => {
+        const coord = ivec2((screenCoordinate as TslNode).xy).toVar('coord');
+        const sum = (textureLoad(srcTexture, coord) as TslNode).r.toVar('sum');
+        const wsum = float(1).toVar('wsum');
+        const sigmaSquareInv = 1 / (2 * 4 * 4); // sigma = 4, 15 taps
+        Loop(
+          { start: int(1), end: int(7), type: 'int', name: 'i', condition: '<=' },
+          ({ i }: TslNode) => {
+            const gw = float(i.mul(i)).negate().mul(sigmaSquareInv).exp().toVar('gw');
+            const off = (dir === 'x' ? ivec2(i, int(0)) : ivec2(int(0), i)).toVar('off');
+            const a = (textureLoad(srcTexture, coord.sub(off)) as TslNode).r;
+            const b = (textureLoad(srcTexture, coord.add(off)) as TslNode).r;
+            sum.addAssign(a.add(b).mul(gw));
+            wsum.addAssign(gw.mul(2));
+          },
+        );
+        return vec4(sum.div(wsum), 0, 0, 1);
+      })();
+      return m;
+    };
+    this.thicknessBlurQuadX = new THREE.QuadMesh(
+      makeThicknessBlur(this.thicknessRT.texture, 'x'),
+    );
+    this.thicknessBlurQuadY = new THREE.QuadMesh(
+      makeThicknessBlur(this.thicknessTmpRT.texture, 'y'),
+    );
 
     // --- Narrow-range depth filter (Truong & Yuksel 2018) -----------------
     // Faithful TSL port of Splash narrowRangeFilter.wgsl (155 lines, fetched
@@ -408,6 +518,12 @@ export class FluidSurface {
           clamp(base.mul(diffuse.mul(0.75).add(0.22)).add(vec3(specular)), 0, 1),
         );
       });
+      // Task-1 debug: visualize the blurred thickness (bilinear half-res
+      // upscale — r16float is filterable, screenUV orientation matches RT).
+      If(this.debugThicknessUniform.greaterThan(0.5), () => {
+        const th = (texture(this.thicknessRT.texture, uv) as TslNode).r;
+        outColor.assign(vec3(th));
+      });
       return vec4(outColor, 1);
     })();
     this.compositeQuad = new THREE.QuadMesh(compositeMaterial);
@@ -435,6 +551,10 @@ export class FluidSurface {
     this.depthRT.setSize(rw, rh);
     this.tmpRT.setSize(rw, rh);
     this.texSizeUniform.value.set(rw, rh);
+    const tw = Math.max(1, Math.round(rw / this.thicknessDivisor));
+    const th = Math.max(1, Math.round(rh / this.thicknessDivisor));
+    this.thicknessRT.setSize(tw, th);
+    this.thicknessTmpRT.setSize(tw, th);
   }
 
   /** Per-frame CPU-side uniform refresh (camera + knobs are live). */
@@ -471,7 +591,17 @@ export class FluidSurface {
     renderer.setClearColor(this.clearColor, 1);
     renderer.setRenderTarget(this.depthRT);
     renderer.render(this.spriteScene, camera);
+
+    // 2b. Thickness: half-res additive accumulation (cleared to 0), then ONE
+    // separable Gaussian blur round — blurred result ends back in thicknessRT.
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(this.thicknessRT);
+    renderer.render(this.thicknessScene, camera);
     renderer.setClearColor(this.prevClearColor, prevClearAlpha);
+    renderer.setRenderTarget(this.thicknessTmpRT);
+    this.thicknessBlurQuadX.render(renderer);
+    renderer.setRenderTarget(this.thicknessRT);
+    this.thicknessBlurQuadY.render(renderer);
 
     // 3. Narrow-range filter (Splash fluidRender.ts L629-651 schedule):
     // 2 iterations of separable 1D X→Y, then the small 2D pass twice —

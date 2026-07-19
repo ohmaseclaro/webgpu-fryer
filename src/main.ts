@@ -188,6 +188,10 @@ async function main(): Promise<void> {
       setRenderMode(m);
       return renderMode.mode;
     };
+    // Direct SSF knob access for live UAT (thickness debug view, perf-ladder
+    // steps: ssfScale / thicknessDivisor / blurFilterSize etc.).
+    (window as unknown as Record<string, unknown>).__uatFluidSurface = fluidSurface;
+    (window as unknown as Record<string, unknown>).__uatRenderer = renderer;
     (window as unknown as Record<string, unknown>).__uatHud = () => ({
       simMs: panel.readouts.simMs,
       renderMs: lastRenderMs,

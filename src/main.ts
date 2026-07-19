@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
+import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
 import { createParticleView } from './render/particleView';
 import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
@@ -80,6 +81,9 @@ async function main(): Promise<void> {
   await sim.init(renderer); // deterministic GPU init pass (after renderer.init())
   scene.add(createParticleView(sim));
 
+  // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
+  const timeControl = new TimeControl();
+
   if (import.meta.env.DEV) {
     // Numeric camera-bounds probe for live UAT (dev server only).
     (window as unknown as Record<string, unknown>).__uatCamera = () => ({
@@ -97,8 +101,10 @@ async function main(): Promise<void> {
 
   renderer.setAnimationLoop(() => {
     controls.update();
-    // Plain per-frame stepping — replaced by timeControl in plan 01-02.
-    sim.step(renderer, 1 / 60);
+    // The controller grants 0-2 fixed steps per frame; each granted step sets
+    // the dt uniform and runs the 5-kernel chain via sim.step. main.ts stays
+    // the sole renderer.compute caller (research responsibility map).
+    timeControl.update((dt) => sim.step(renderer, dt));
     renderer.render(scene, camera);
     // trackTimestamp requires draining the query pool; HUD readout arrives in plan 01-03.
     if (renderer.hasFeature('timestamp-query')) {

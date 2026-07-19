@@ -56,6 +56,10 @@ const REST_DENSITY = 1.5;
 const DYNAMIC_VISCOSITY = 0.1;
 const GRAVITY = -96;
 const WORKGROUP_SIZE = 64;
+// CFL clamp factor (research Pattern 3 + Pitfall 4): bounds particle speed to
+// CFL_FACTOR * cellSize / dt. Hitch / fixed-point-overflow insurance neither
+// reference implementation has. Debug-tunable via the plan 01-02 GUI panel.
+const CFL_FACTOR = 0.4;
 
 // Basin geometry in grid cells: fluid occupies cells [2, 62]; the guard band
 // (<2 and >=62 per axis) is the wall/floor. The basin mesh inner faces sit on
@@ -77,6 +81,7 @@ export class MlsMpmSimulator {
   readonly restDensityUniform = uniform(REST_DENSITY);
   readonly dynamicViscosityUniform = uniform(DYNAMIC_VISCOSITY);
   readonly gravityUniform = uniform(new THREE.Vector3(0, GRAVITY, 0));
+  readonly cflFactorUniform = uniform(CFL_FACTOR);
 
   readonly initKernel: Kernel;
   private readonly clearGridKernel: Kernel;
@@ -436,6 +441,16 @@ export class MlsMpmSimulator {
 
       // back to grid units for storage
       particleVelocity.mulAssign(vec3(GRID_SIZE));
+
+      // CFL clamp, applied after ALL velocity contributions (gather, gravity,
+      // wall spring): |v| <= cflFactor * cellSize / dt with cellSize = 1/64 in
+      // normalized units. Velocities are stored in grid units, and
+      // cellSize * GRID_SIZE = 1, so the bound is simply cflFactor / dt.
+      const cflMaxSpeed = float(this.cflFactorUniform).div(this.dtUniform).toConst('cflMaxSpeed');
+      const speed = particleVelocity.length().toConst('speed');
+      If(speed.greaterThan(cflMaxSpeed), () => {
+        particleVelocity.mulAssign(cflMaxSpeed.div(speed));
+      });
 
       this.particleBuffer.element(instanceIndex).get('position').assign(particlePosition);
       this.particleBuffer.element(instanceIndex).get('velocity').assign(particleVelocity);

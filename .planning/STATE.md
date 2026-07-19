@@ -2,15 +2,15 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: ready_to_plan
-stopped_at: Phase 1 complete (4/4) — ready to discuss Phase 2
-last_updated: 2026-07-19T21:27:38.540Z
+status: executing
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2026-07-19T22:09:13.805Z"
 last_activity: 2026-07-19
 progress:
   total_phases: 4
   completed_phases: 1
-  total_plans: 4
-  completed_plans: 4
+  total_plans: 8
+  completed_plans: 5
   percent: 25
 ---
 
@@ -21,16 +21,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-19)
 
 **Core value:** The oil's behavior emerges naturally from real physical simulation — heating, convection, bubbling, splashing, buoyancy, and wave propagation are all simulated, never canned.
-**Current focus:** Phase 2 — oil surface & thermal
+**Current focus:** Phase 2 — oil-surface-thermal
 
 ## Current Position
 
-Phase: 2
-Plan: Not started
-Status: Ready to plan
+Phase: 2 (oil-surface-thermal) — EXECUTING
+Plan: 2 of 4
+Status: Ready to execute
 Last activity: 2026-07-19
 
-Progress: [██████████] 100%
+Progress: [██████░░░░] 63%
 
 ## Performance Metrics
 
@@ -56,6 +56,7 @@ Progress: [██████████] 100%
 | Phase 01-fluid-foundation P02 | 13 min | 2 tasks | 5 files |
 | Phase 01 P03 | 22 min | 3 tasks | 5 files |
 | Phase 01 P04 | 42 min | 3 tasks | 3 files |
+| Phase 02 P01 | 16 min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -77,6 +78,7 @@ Recent decisions affecting current work:
 - [Phase 01-04]: Budget = 262144 = MAX_PARTICLES: every tested count holds 60fps (worst sim step 9.37ms vs 13.33ms 20%-headroom bound); cap is the pre-allocated buffer, not the GPU — 8-point sweep on the target M3 Max, research A2 confirmed
 - [Phase 01-04]: FIXED_POINT_MULTIPLIER 1e7 -> 1e6: i32 overflow at 262144 left rest state CFL-pinned; 1e6 gives 10x headroom with noise floor unchanged — cflFactor-halving experiment isolated contribution magnitude as the cause (research Pitfall 4)
 - [Phase 01-04]: Soak noise floor at the budget: maxV in [7.27, 12.94] grid-units/s at 262144; soak pass bound is 2x floor; Safari 26.5 has timestamp-query and matches Chrome comHeight exactly — Recorded in BUDGET.md for later phases' regression checks
+- [Phase 02-01]: Thermal starting constants all live GUI knobs: kHeat 3, kCool 2, alpha 2, buoyancy 30, tempPicBlend 0.05, muHot 0.05, viscosityColdRatio 20, muMax 1.0 — Chosen within plan-prescribed ranges; 02-02 tunes for sustained convection cells. Hot sim-ms max 12.32ms vs 13.33ms bound — no budget action.
 
 ### Pending Todos
 
@@ -98,6 +100,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19T21:16:49.403Z
+Last session: 2026-07-19T22:08:52.560Z
 Stopped at: Completed 01-03-PLAN.md
 Resume file: None

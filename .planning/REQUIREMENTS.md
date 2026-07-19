@@ -16,11 +16,11 @@
 
 ### Thermal
 
-- [ ] **HEAT-01**: User can adjust oil temperature with a control and the simulation responds immediately, without restart
-- [ ] **HEAT-02**: Temperature is a spatial field carried by the fluid — convection currents emerge from heating-element warmth, not scripted motion
-- [ ] **HEAT-03**: Oil viscosity and surface motion visibly change with temperature (cold oil is sluggish, hot oil shimmers)
+- [x] **HEAT-01**: User can adjust oil temperature with a control and the simulation responds immediately, without restart
+- [x] **HEAT-02**: Temperature is a spatial field carried by the fluid — convection currents emerge from heating-element warmth, not scripted motion
+- [x] **HEAT-03**: Oil viscosity and surface motion visibly change with temperature (cold oil is sluggish, hot oil shimmers)
 - [ ] **HEAT-04**: Cold or frozen objects create local cool zones that the fluid carries and mixes away
-- [ ] **HEAT-05**: User can toggle a temperature heatmap debug view to see the field directly
+- [x] **HEAT-05**: User can toggle a temperature heatmap debug view to see the field directly
 
 ### Objects & Coupling
 
@@ -91,10 +91,10 @@ Which phases cover which requirements. Updated during roadmap creation.
 | REND-03 | Phase 1 | Complete |
 | UI-01 | Phase 1 | Complete |
 | UI-03 | Phase 1 | Complete |
-| HEAT-01 | Phase 2 | Pending |
-| HEAT-02 | Phase 2 | Pending |
-| HEAT-03 | Phase 2 | Pending |
-| HEAT-05 | Phase 2 | Pending |
+| HEAT-01 | Phase 2 | Complete |
+| HEAT-02 | Phase 2 | Complete |
+| HEAT-03 | Phase 2 | Complete |
+| HEAT-05 | Phase 2 | Complete |
 | REND-01 | Phase 2 | Pending |
 | REND-02 | Phase 2 | Pending |
 | OBJ-01 | Phase 3 | Pending |

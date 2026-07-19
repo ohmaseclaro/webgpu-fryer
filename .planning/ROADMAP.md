@@ -52,7 +52,7 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 02-01-PLAN.md — Thermal field through the MLS-MPM kernels: heater + surface-cooling BCs, buoyancy, viscosity(T), temperature dial, particle heatmap
+- [x] 02-01-PLAN.md — Thermal field through the MLS-MPM kernels: heater + surface-cooling BCs, buoyancy, viscosity(T), temperature dial, particle heatmap
 - [ ] 02-02-PLAN.md — Temperature slice heatmap + convection tuning pass with behavioral pass criteria (sustained Rayleigh–Bénard cells)
 - [ ] 02-03-PLAN.md — SSF front half: depth sprites + narrow-range filter (rescaled constants) behind a live surface/particle toggle
 - [ ] 02-04-PLAN.md — Thickness + golden composite (refraction, Beer–Lambert, Fresnel) + perf gate vs BUDGET.md + Safari smoke + exit UAT
@@ -92,6 +92,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
-| 2. Oil Surface & Thermal | 0/4 | Not started | - |
+| 2. Oil Surface & Thermal | 1/4 | In Progress|  |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

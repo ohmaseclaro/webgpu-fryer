@@ -18,6 +18,8 @@ import {
   ivec3,
   mat3 as _mat3,
   max,
+  min,
+  mix,
   pow,
   select,
   step,
@@ -70,7 +72,6 @@ export const DEFAULT_PARTICLE_COUNT = 262144;
 const FIXED_POINT_MULTIPLIER = 1e6;
 const STIFFNESS = 50;
 const REST_DENSITY = 1.5;
-const DYNAMIC_VISCOSITY = 0.1;
 const GRAVITY = -96;
 const WORKGROUP_SIZE = 64;
 // CFL clamp factor (research Pattern 3 + Pitfall 4): bounds particle speed to
@@ -102,6 +103,8 @@ export interface DiagSample {
   nanCount: number;
   /** Center-of-mass height in normalized [0,1] units — flat trend = no drift. */
   comHeight: number;
+  /** Mean particle temperature, normalized [0,1] ≡ 20–200 °C (HEAT-01 evidence). */
+  meanT: number;
 }
 
 // Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
@@ -129,15 +132,41 @@ export class MlsMpmSimulator {
   readonly dtUniform = uniform(1 / 60);
   readonly stiffnessUniform = uniform(STIFFNESS);
   readonly restDensityUniform = uniform(REST_DENSITY);
-  readonly dynamicViscosityUniform = uniform(DYNAMIC_VISCOSITY);
   readonly gravityUniform = uniform(new THREE.Vector3(0, GRAVITY, 0));
   readonly cflFactorUniform = uniform(CFL_FACTOR);
+
+  // --- Thermal uniforms (plan 02-01). Units are normalized T in [0,1] ≡
+  // 20–200 °C — Celsius NEVER crosses into a kernel (research Pitfall 2: a
+  // 200-scale value through the 1e6 fixed-point encode re-creates the plan
+  // 01-04 i32 overflow). The °C mapping lives only at the GUI boundary.
+  /** Heater target, normalized: GUI writes (°C − 20) / 180. */
+  readonly heaterTempUniform = uniform(0);
+  /** Boussinesq lift, grid-units/s² per unit T (research Pitfall 4: 10–50 vs |g| = 96). */
+  readonly buoyancyUniform = uniform(30);
+  /** Heater-floor relaxation rate, /s (starting value; tuned in plan 02-02). */
+  readonly kHeatUniform = uniform(3);
+  /** Free-surface cooling rate, /s — NOT optional: heater-only BCs asymptote
+   * to a uniform-hot basin and convection dies (research Pitfall 5). */
+  readonly kCoolUniform = uniform(2);
+  /** Grid heat diffusion. Stability bound alpha·dt ≤ 1/6 → alpha ≤ 10 at dt = 1/60. */
+  readonly alphaUniform = uniform(2);
+  /** PIC blend for the FLIP temperature gather (research Pitfall 9). */
+  readonly tempPicBlendUniform = uniform(0.05);
+  /** mu(T) = min(muHot · ratio^(1−T), muMax) — the Phase-1-prepared p2g2 hook. */
+  readonly muHotUniform = uniform(0.05);
+  readonly viscosityColdRatioUniform = uniform(20);
+  /** Cold-end stability cap on the explicit viscous stress (research Pitfall 3). */
+  readonly muMaxUniform = uniform(1.0);
 
   // Spawn-lattice uniforms so the GPU init kernel adapts to the runtime count
   // while the spawn volume stays fixed (see SPAWN_* constants).
   private readonly latticeNxUniform = uniform(1, 'int');
   private readonly latticeNzUniform = uniform(1, 'int');
   private readonly latticeSpacingUniform = uniform(new THREE.Vector3());
+
+  /** Post-thermal grid temperature (float per cell), written by thermalKernel
+   * each step. Consumed by g2p and (later plans) the temperature slice view. */
+  readonly gridTempNew: Kernel;
 
   readonly initKernel: Kernel;
   /** Tiny clear pass for the diagnostics stats buffer (run before diagReduce). */
@@ -151,6 +180,7 @@ export class MlsMpmSimulator {
   private readonly p2g1Kernel: Kernel;
   private readonly p2g2Kernel: Kernel;
   private readonly updateGridKernel: Kernel;
+  private readonly thermalKernel: Kernel;
   private readonly g2pKernel: Kernel;
 
   constructor() {
@@ -159,6 +189,9 @@ export class MlsMpmSimulator {
       position: { type: 'vec3' },
       velocity: { type: 'vec3' },
       C: { type: 'mat3' },
+      // Normalized T in [0,1] ≡ 20–200 °C, carried on particles (Lagrangian
+      // advection is free and diffusion-free — Stomakhin 2014 / research Pattern 3).
+      temperature: { type: 'float' },
     });
     this.particleBuffer = instancedArray(MAX_PARTICLES, particleStruct);
 
@@ -167,10 +200,16 @@ export class MlsMpmSimulator {
       y: { type: 'int', atomic: true },
       z: { type: 'int', atomic: true },
       mass: { type: 'int', atomic: true },
+      temp: { type: 'int', atomic: true }, // mass-weighted T scatter (5th channel)
     });
     const cellBuffer = instancedArray(CELL_COUNT, cellStruct);
     const cellBufferFloat = instancedArray(CELL_COUNT, 'vec4'); // decoded velocity + mass
     this.cellBufferFloat = cellBufferFloat;
+    // Grid temperature, two stages: P2G-decoded (pre heat step) and
+    // post-thermal (diffusion + BCs). g2p gathers BOTH for the FLIP delta.
+    const gridTempP2G = instancedArray(CELL_COUNT, 'float');
+    const gridTempNew = instancedArray(CELL_COUNT, 'float');
+    this.gridTempNew = gridTempNew;
 
     // WebGPU only has int atomics: encode floats as fixed-point i32.
     const encodeFixedPoint = (f32: Kernel) => int(f32.mul(FIXED_POINT_MULTIPLIER));
@@ -225,6 +264,7 @@ export class MlsMpmSimulator {
       particle.get('position').assign(clamp(position, vec3(posMin), vec3(posMax)));
       particle.get('velocity').assign(vec3(0));
       particle.get('C').assign(mat3(0));
+      particle.get('temperature').assign(0); // ambient — reset = cold oil
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('initKernel');
@@ -238,6 +278,7 @@ export class MlsMpmSimulator {
       atomicStore(cellBuffer.element(instanceIndex).get('y'), 0);
       atomicStore(cellBuffer.element(instanceIndex).get('z'), 0);
       atomicStore(cellBuffer.element(instanceIndex).get('mass'), 0);
+      atomicStore(cellBuffer.element(instanceIndex).get('temp'), 0);
     })()
       .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
       .setName('clearGridKernel');
@@ -255,6 +296,10 @@ export class MlsMpmSimulator {
         .get('velocity')
         .toConst('particleVelocity');
       const C = this.particleBuffer.element(instanceIndex).get('C').toConst('C');
+      const particleTemp = this.particleBuffer
+        .element(instanceIndex)
+        .get('temperature')
+        .toConst('particleTemp');
 
       const gridPosition = particlePosition.mul(GRID_SIZE).toVar();
       const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
@@ -280,6 +325,9 @@ export class MlsMpmSimulator {
             atomicAdd(cell.get('y'), encodeFixedPoint(velContrib.y));
             atomicAdd(cell.get('z'), encodeFixedPoint(velContrib.z));
             atomicAdd(cell.get('mass'), encodeFixedPoint(massContrib));
+            // T scatter: weight·T ≤ 1 per contribution — same magnitude as
+            // mass, inside Phase 1's measured 10× fixed-point headroom.
+            atomicAdd(cell.get('temp'), encodeFixedPoint(weight.mul(particleTemp)));
           });
         });
       });
@@ -337,10 +385,19 @@ export class MlsMpmSimulator {
       ).toVar('stress');
       const dudv = this.particleBuffer.element(instanceIndex).get('C').toConst('C');
 
-      // Viscosity is native to the constitutive model: this line becomes
-      // temperature-dependent in Phase 2.
+      // Viscosity(T) — the Phase-1-prepared hook (HEAT-03): exponential
+      // interpolation from muHot·ratio at T=0 to muHot at T=1, capped at
+      // muMax (cold-end explicit-stress stability, research Pitfall 3).
+      const particleTemp = this.particleBuffer
+        .element(instanceIndex)
+        .get('temperature')
+        .toConst('particleTemp');
+      const mu = min(
+        this.muHotUniform.mul(pow(this.viscosityColdRatioUniform, float(1).sub(particleTemp))),
+        this.muMaxUniform,
+      ).toConst('mu');
       const strain = dudv.add(dudv.transpose());
-      stress.addAssign(strain.mul(this.dynamicViscosityUniform));
+      stress.addAssign(strain.mul(mu));
       const eq16Term0 = volume.mul(-4).mul(stress).mul(this.dtUniform);
 
       Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
@@ -379,12 +436,20 @@ export class MlsMpmSimulator {
         // debug view (REND-03) shows phantom arrows. The sim itself never
         // gathers from empty cells (their neighborhoods always have mass).
         cellBufferFloat.element(instanceIndex).assign(vec4(0));
+        gridTempP2G.element(instanceIndex).assign(0); // stale-cell hygiene
         Return();
       });
 
       const vx = decodeFixedPoint(atomicLoad(cell.get('x'))).div(mass).toVar();
       const vy = decodeFixedPoint(atomicLoad(cell.get('y'))).div(mass).toVar();
       const vz = decodeFixedPoint(atomicLoad(cell.get('z'))).div(mass).toVar();
+
+      // Decode mass-weighted T; Boussinesq buoyancy on vy BEFORE the store
+      // (T_ref = ambient = 0 — the uniform-T lift component is absorbed by
+      // the EOS pressure at equilibrium).
+      const tCell = decodeFixedPoint(atomicLoad(cell.get('temp'))).div(mass).toConst('tCell');
+      vy.addAssign(this.buoyancyUniform.mul(tCell).mul(this.dtUniform));
+      gridTempP2G.element(instanceIndex).assign(tCell);
 
       const x = int(instanceIndex).div(int(GRID_SIZE * GRID_SIZE));
       const y = int(instanceIndex).div(int(GRID_SIZE)).mod(int(GRID_SIZE));
@@ -416,6 +481,58 @@ export class MlsMpmSimulator {
       .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
       .setName('updateGridKernel');
 
+    // --- 4b. thermalKernel: grid heat step (diffusion + heater + cooling) --
+    // Runs between updateGrid and g2p. Rayleigh–Bénard needs BOTH boundary
+    // conditions: hot floor AND free-surface cooling — heater-only asymptotes
+    // to a uniform-hot basin, the vertical gradient vanishes, and convection
+    // dies (research critical finding, Pitfall 5).
+    this.thermalKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(CELL_COUNT)), () => {
+        Return();
+      });
+
+      const mass = cellBufferFloat.element(instanceIndex).w;
+      If(mass.lessThanEqual(0), () => {
+        // Empty cells write 0 — phantom-warm ghosts otherwise (Pitfall 8b).
+        gridTempNew.element(instanceIndex).assign(0);
+        Return();
+      });
+
+      const idx = int(instanceIndex);
+      const y = idx.div(int(GRID_SIZE)).mod(int(GRID_SIZE));
+
+      // Explicit 6-neighbor diffusion. Fluid cells are interior (wall band
+      // guarantees x/y/z in [2,61]) so ±1 offsets never index off-grid.
+      // Stability: alpha·dt ≤ 1/6 (alpha GUI-bounded ≤ 10 at dt = 1/60).
+      const t = gridTempP2G.element(instanceIndex).toConst('t');
+      const lap = gridTempP2G
+        .element(idx.add(int(GRID_SIZE * GRID_SIZE)))
+        .add(gridTempP2G.element(idx.sub(int(GRID_SIZE * GRID_SIZE))))
+        .add(gridTempP2G.element(idx.add(int(GRID_SIZE))))
+        .add(gridTempP2G.element(idx.sub(int(GRID_SIZE))))
+        .add(gridTempP2G.element(idx.add(int(1))))
+        .add(gridTempP2G.element(idx.sub(int(1))))
+        .sub(t.mul(6))
+        .toConst('lap');
+      const tNew = t.add(lap.mul(this.alphaUniform).mul(this.dtUniform)).toVar('tNew');
+
+      // Heater floor: first fluid layer relaxes toward the dial temperature.
+      If(y.equal(int(WALL_CELLS)), () => {
+        tNew.addAssign(this.heaterTempUniform.sub(tNew).mul(this.kHeatUniform).mul(this.dtUniform));
+      });
+
+      // Free surface: fluid cells with an empty +y neighbor relax toward
+      // ambient (0) — maintains the gradient that drives convection cells.
+      const massAbove = cellBufferFloat.element(idx.add(int(GRID_SIZE))).w;
+      If(massAbove.lessThanEqual(0), () => {
+        tNew.addAssign(tNew.negate().mul(this.kCoolUniform).mul(this.dtUniform));
+      });
+
+      gridTempNew.element(instanceIndex).assign(clamp(tNew, 0.0, 1.05));
+    })()
+      .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
+      .setName('thermalKernel');
+
     // --- 5. g2p: gather, rebuild C = 4B, gravity, advect, wall handling ---
     // Rounded-box container force (official example): the fryer tub interior
     // has walls on the 2/62-cell planes with rounded corners.
@@ -446,6 +563,8 @@ export class MlsMpmSimulator {
       const weights = bsplineWeights(cellDiff);
 
       const B = mat3(0).toVar('B');
+      const tNew = float(0).toVar('tNew');
+      const tOld = float(0).toVar('tOld');
       Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
         Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
           Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
@@ -455,9 +574,10 @@ export class MlsMpmSimulator {
               .mul(weights.element(gz).z);
             const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
             const cellDist = vec3(cellX).add(0.5).sub(gridPosition).toConst('cellDist');
+            const ptr = cellPtrOf(cellX).toConst('ptr');
 
             const weightedVelocity = cellBufferFloat
-              .element(cellPtrOf(cellX))
+              .element(ptr)
               .xyz.mul(weight)
               .toConst('weightedVelocity');
             const term = mat3(
@@ -467,11 +587,27 @@ export class MlsMpmSimulator {
             );
             B.addAssign(term);
             particleVelocity.addAssign(weightedVelocity);
+
+            // FLIP temperature gather: post-thermal AND pre-thermal sums.
+            tNew.addAssign(gridTempNew.element(ptr).mul(weight));
+            tOld.addAssign(gridTempP2G.element(ptr).mul(weight));
           });
         });
       });
 
       this.particleBuffer.element(instanceIndex).get('C').assign(B.mul(4));
+
+      // Temperature: FLIP delta (keeps gradients convection needs) with a
+      // small PIC blend to bleed off per-particle noise (research Pitfall 9).
+      const particleTemp = this.particleBuffer
+        .element(instanceIndex)
+        .get('temperature')
+        .toConst('particleTemp');
+      const tFlip = particleTemp.add(tNew.sub(tOld)).toConst('tFlip');
+      this.particleBuffer
+        .element(instanceIndex)
+        .get('temperature')
+        .assign(clamp(mix(tFlip, tNew, this.tempPicBlendUniform), 0.0, 1.05));
 
       // gravity
       particleVelocity.addAssign(this.gravityUniform.mul(this.dtUniform));
@@ -533,6 +669,9 @@ export class MlsMpmSimulator {
       maxV: { type: 'int', atomic: true },
       nanCount: { type: 'int', atomic: true },
       heightSum: { type: 'int', atomic: true },
+      // T ∈ [0,1.05]: 262144 × 4096 × 1.05 ≈ 1.13e9 < i32 max (same scale
+      // argument as heightSum).
+      tempSum: { type: 'int', atomic: true },
     });
     // Count 2, not 1: r185's WGSLNodeBuilder.isCustomStruct declares a
     // 1-element struct buffer as a bare (unindexable) struct — .element(0)
@@ -549,6 +688,7 @@ export class MlsMpmSimulator {
       atomicStore(d.get('maxV'), 0);
       atomicStore(d.get('nanCount'), 0);
       atomicStore(d.get('heightSum'), 0);
+      atomicStore(d.get('tempSum'), 0);
     })()
       .compute(1, [1, 1, 1])
       .setName('diagClearKernel');
@@ -575,6 +715,12 @@ export class MlsMpmSimulator {
 
       // center-of-mass height: fixed-point sum of particle heights
       atomicAdd(d.get('heightSum'), int(position.y.mul(DIAG_HEIGHT_SCALE).add(0.5)));
+
+      // mean temperature: fixed-point sum of particle T (HEAT-01 evidence)
+      atomicAdd(
+        d.get('tempSum'),
+        int(particle.get('temperature').mul(DIAG_HEIGHT_SCALE).add(0.5)),
+      );
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('diagReduceKernel');
@@ -589,6 +735,7 @@ export class MlsMpmSimulator {
       maxV: ints[0] / DIAG_SPEED_SCALE,
       nanCount: ints[1],
       comHeight: ints[2] / DIAG_HEIGHT_SCALE / this.numParticles,
+      meanT: ints[3] / DIAG_HEIGHT_SCALE / this.numParticles,
     };
   }
 
@@ -641,13 +788,14 @@ export class MlsMpmSimulator {
     await renderer.computeAsync(this.initKernel);
   }
 
-  /** One sim step: the 5-kernel MLS-MPM chain at the given dt (seconds). */
+  /** One sim step: the MLS-MPM chain (+ thermal grid step) at the given dt (seconds). */
   step(renderer: THREE.WebGPURenderer, dt: number): void {
     this.dtUniform.value = dt;
     renderer.compute(this.clearGridKernel);
     renderer.compute(this.p2g1Kernel);
     renderer.compute(this.p2g2Kernel);
     renderer.compute(this.updateGridKernel);
+    renderer.compute(this.thermalKernel);
     renderer.compute(this.g2pKernel);
   }
 }

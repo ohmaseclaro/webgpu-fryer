@@ -165,7 +165,7 @@ async function main(): Promise<void> {
         panel.diagnostics.nanCount = d.nanCount;
         panel.diagnostics.comHeight = d.comHeight;
         console.log(
-          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)}`,
+          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)}`,
         );
       })
       .finally(() => {

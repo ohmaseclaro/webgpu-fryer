@@ -93,6 +93,18 @@ Two Reset presses, each followed by a fixed 15 s wait, then a diag sample:
 
 Delta: comHeight 0.0001 (= diag fixed-point precision floor), maxV 0.107 (~1.4% — the diag sampler is not frame-locked to the reset, so the two samples land on different sim steps). PASS — no run-to-run divergence (PITFALLS #3: wild divergence would signal atomics races / fixed-point overflow; after the 1e6 multiplier fix there is none).
 
+## Safari smoke test (phase DoD item)
+
+**Method:** real Safari **26.5** driven via `safaridriver` (WebDriver session — chosen over the plan's `open -a Safari` + desktop screenshot because macOS Screen Recording permission is not granted to this shell; WebDriver gives in-page screenshots and script evaluation, strictly stronger evidence). Same dev server, default count 262144.
+
+- **Rendered:** YES — canvas present (800×546), basin + fluid visible, no black canvas, no error overlay (`.overlay` absent from DOM).
+- **Animated:** YES — screenshot pair 2 s apart during the spawn collapse (`safari-anim-a.png` / `safari-anim-b.png`, byte-differ confirmed by `cmp`): frame A shows the mid-collapse splash crater with |v|-colored speckling, frame B a visibly flatter, differently-waved surface. HUD live in both (75 FPS, CPT 3.5–5.7 ms).
+- **sim-ms source:** GPU **timestamp-query** — lil-gui label reads `sim ms` (not the `sim ms (CPU)` fallback), `__uatHud().hasTimestampQuery === true`, values 3.35–5.02 ms (research A1 resolved: Safari 26.5 exposes timestamp-query; no silent 0).
+- **Sim health in Safari:** settled diag `maxV=7.8879 nanCount=0 comHeight=0.0419` — comHeight matches Chrome's settled 0.0419 exactly (cross-browser determinism of the integer-atomics pipeline).
+- **Console errors:** none observed — the app booted through its full WebGPU init path (a WGSL/uniformity failure would surface as the error overlay or a dead HUD; both live), and the failure overlay never appeared. (safaridriver exposes no console-log API; boot success + live diag stream is the available evidence.)
+
+**Verdict: PASS** — no Safari-specific issues to record; nothing blocks Chrome or the phase.
+
 ## Substeps note
 
 All measurements at **1 sim step per frame** (TimeControl grants ≤2 catch-up steps of dt=1/60; at 75 Hz steady state it grants ≤1 — no double-step frames observed in steady state). The instability seen at high count was fixed-point overflow (above), not a substep problem, so no 2-substep datapoint was required (research Open Question 2 resolved: 1 step/frame stands at every tested count).

@@ -12,7 +12,7 @@ Four vertical slices, each ending with something running in the browser. Phase 1
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Fluid Foundation** - WebGPU shell + MLS-MPM particle fluid stable at the measured 60fps budget, with camera, time controls, debug views
+- [x] **Phase 1: Fluid Foundation** - WebGPU shell + MLS-MPM particle fluid stable at the measured 60fps budget, with camera, time controls, debug views (completed 2026-07-19)
 - [ ] **Phase 2: Oil Surface & Thermal** - Screen-space oil rendering + spatial temperature field with emergent convection and a live temperature dial
 - [ ] **Phase 3: Objects & Two-Way Coupling** - Rigid bodies, aim-and-throw insertion, emergent splash/float/sink, thermal object interaction
 - [ ] **Phase 4: Bubbling & Object Library** - Moisture-driven vapor bubbling, preset library, custom builder, panel curation and final polish
@@ -36,7 +36,7 @@ Plans:
 - [x] 01-01-PLAN.md — Walking Skeleton: Vite+TS scaffold, WebGPU gate, basin + bounded camera, MLS-MPM sim + points view animating
 - [x] 01-02-PLAN.md — Fixed-timestep controller + CFL clamp; pause/resume/reset/slow-mo/single-step via lil-gui
 - [x] 01-03-PLAN.md — stats-gl HUD + sim-ms timestamps, runtime particle count (restDensity∝count), velocity-arrow debug view, diag readback
-- [ ] 01-04-PLAN.md — Budget sweep (count-vs-ms curve), 10-min soak + hitch battery, Safari smoke — recorded in BUDGET.md
+- [x] 01-04-PLAN.md — Budget sweep (count-vs-ms curve), 10-min soak + hitch battery, Safari smoke — recorded in BUDGET.md
 **UI hint**: yes
 
 ### Phase 2: Oil Surface & Thermal
@@ -85,7 +85,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Fluid Foundation | 3/4 | In Progress|  |
+| 1. Fluid Foundation | 4/4 | Complete   | 2026-07-19 |
 | 2. Oil Surface & Thermal | 0/TBD | Not started | - |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

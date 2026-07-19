@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
+status: verifying
 stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-07-19T20:31:57.039Z"
+last_updated: "2026-07-19T21:17:02.088Z"
 last_activity: 2026-07-19
 progress:
   total_phases: 4
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 4
-  completed_plans: 3
-  percent: 0
+  completed_plans: 4
+  percent: 25
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-07-19)
 
 Phase: 1 (fluid-foundation) — EXECUTING
 Plan: 4 of 4
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-07-19
 
-Progress: [████████░░] 75%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -55,6 +55,7 @@ Progress: [████████░░] 75%
 | Phase 01 P01 | 23 min | 2 tasks | 9 files |
 | Phase 01-fluid-foundation P02 | 13 min | 2 tasks | 5 files |
 | Phase 01 P03 | 22 min | 3 tasks | 5 files |
+| Phase 01 P04 | 42 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -73,6 +74,9 @@ Recent decisions affecting current work:
 - [Phase 01-03]: r185 kernel.count alone re-derives dispatch size; flow's updateDispatchCount() no longer exists — Verified in WebGPUBackend.js; bounds-check uniform tracks count via onObjectUpdate
 - [Phase 01-03]: Rounded-box soft surface sits 1 cell inside the hard position clamp — Both at the same planes wedged corner particles into a CFL-cap velocity ratchet at rest (found via diag readback; matches official example's strict ordering)
 - [Phase 01-03]: Rest-state noise floor recorded: maxV ~8.5 grid units/s, comHeight flat to 4 decimals, nanCount 0 — Empirical floor for plan 01-04 soak pass/fail (research Open Question 3); cell-level velocity field ~0, outliers are single particles
+- [Phase 01-04]: Budget = 262144 = MAX_PARTICLES: every tested count holds 60fps (worst sim step 9.37ms vs 13.33ms 20%-headroom bound); cap is the pre-allocated buffer, not the GPU — 8-point sweep on the target M3 Max, research A2 confirmed
+- [Phase 01-04]: FIXED_POINT_MULTIPLIER 1e7 -> 1e6: i32 overflow at 262144 left rest state CFL-pinned; 1e6 gives 10x headroom with noise floor unchanged — cflFactor-halving experiment isolated contribution magnitude as the cause (research Pitfall 4)
+- [Phase 01-04]: Soak noise floor at the budget: maxV in [7.27, 12.94] grid-units/s at 262144; soak pass bound is 2x floor; Safari 26.5 has timestamp-query and matches Chrome comHeight exactly — Recorded in BUDGET.md for later phases' regression checks
 
 ### Pending Todos
 
@@ -94,6 +98,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19T20:31:57.032Z
+Last session: 2026-07-19T21:16:49.403Z
 Stopped at: Completed 01-03-PLAN.md
 Resume file: None

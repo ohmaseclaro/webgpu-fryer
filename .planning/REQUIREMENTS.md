@@ -41,13 +41,13 @@
 
 - [ ] **REND-01**: Oil surface is rendered screen-space as a continuous liquid with refraction/absorption — it reads as oil, not particles
 - [ ] **REND-02**: User can toggle between surface rendering and raw particle view
-- [ ] **REND-03**: User can toggle a velocity-field debug view (vectors or streamlines)
+- [x] **REND-03**: User can toggle a velocity-field debug view (vectors or streamlines)
 
 ### Shell & UI
 
 - [x] **UI-01**: User can orbit and zoom the camera, constrained to sensible bounds (no clipping under the floor or into the basin)
 - [ ] **UI-02**: User has a two-tier parameter panel: physical controls (temperature, objects, time scale) up front; solver internals in a collapsed debug section
-- [ ] **UI-03**: User sees FPS, particle count, and sim-step timing stats
+- [x] **UI-03**: User sees FPS, particle count, and sim-step timing stats
 
 ## v2 Requirements
 
@@ -88,9 +88,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 | SIM-04 | Phase 1 | Complete |
 | SIM-05 | Phase 1 | Complete |
 | SIM-06 | Phase 1 | Complete |
-| REND-03 | Phase 1 | Pending |
+| REND-03 | Phase 1 | Complete |
 | UI-01 | Phase 1 | Complete |
-| UI-03 | Phase 1 | Pending |
+| UI-03 | Phase 1 | Complete |
 | HEAT-01 | Phase 2 | Pending |
 | HEAT-02 | Phase 2 | Pending |
 | HEAT-03 | Phase 2 | Pending |

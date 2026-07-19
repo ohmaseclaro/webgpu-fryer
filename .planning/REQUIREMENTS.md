@@ -40,7 +40,7 @@
 ### Rendering
 
 - [ ] **REND-01**: Oil surface is rendered screen-space as a continuous liquid with refraction/absorption — it reads as oil, not particles
-- [ ] **REND-02**: User can toggle between surface rendering and raw particle view
+- [x] **REND-02**: User can toggle between surface rendering and raw particle view
 - [x] **REND-03**: User can toggle a velocity-field debug view (vectors or streamlines)
 
 ### Shell & UI
@@ -96,7 +96,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | HEAT-03 | Phase 2 | Complete |
 | HEAT-05 | Phase 2 | Complete |
 | REND-01 | Phase 2 | Pending |
-| REND-02 | Phase 2 | Pending |
+| REND-02 | Phase 2 | Complete |
 | OBJ-01 | Phase 3 | Pending |
 | OBJ-02 | Phase 3 | Pending |
 | OBJ-05 | Phase 3 | Pending |

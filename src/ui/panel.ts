@@ -11,6 +11,22 @@ export interface PanelOptions {
   reset: () => Promise<void>;
   /** CFL clamp factor uniform from the simulator (debug tunable). */
   cflFactorUniform: { value: number };
+  /** Normalized heater target [0,1] — the °C dial writes (v − 20) / 180.
+   * The Celsius mapping lives HERE, at the GUI boundary, never in a kernel. */
+  heaterTempUniform: { value: number };
+  /** Thermal tunables (Debug folder) — every non-physical constant a knob. */
+  thermal: {
+    buoyancy: { value: number };
+    kHeat: { value: number };
+    kCool: { value: number };
+    alpha: { value: number };
+    tempPicBlend: { value: number };
+    muHot: { value: number };
+    viscosityColdRatio: { value: number };
+    muMax: { value: number };
+  };
+  /** Particle color mode: 0 = velocity ramp, 1 = temperature ramp (HEAT-05). */
+  particleColorModeUniform: { value: number };
   /** Device has 'timestamp-query': sim ms comes from GPU timestamps; otherwise
    * the frame loop feeds CPU timing and the readout is labeled honestly. */
   hasTimestampQuery: boolean;
@@ -29,7 +45,7 @@ export interface Panel {
   readouts: { simMs: number; particles: number };
   /** Diagnostics mirror (Debug folder read-only fields) fed by the throttled
    * GPU readback in main.ts. */
-  diagnostics: { maxV: number; nanCount: number; comHeight: number };
+  diagnostics: { maxV: number; nanCount: number; comHeight: number; meanT: number };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
 }
@@ -44,6 +60,9 @@ export function createPanel({
   timeControl,
   reset,
   cflFactorUniform,
+  heaterTempUniform,
+  thermal,
+  particleColorModeUniform,
   hasTimestampQuery,
   initialParticleCount,
   setParticleCount,
@@ -61,6 +80,16 @@ export function createPanel({
   gui.add(timeControl, 'timeScale', 0.05, 1, 0.01).name('Time scale');
   gui.add({ step: () => timeControl.requestStep() }, 'step').name('Step');
   gui.add({ reset: () => void reset() }, 'reset').name('Reset');
+
+  // HEAT-01: the physical-tier temperature dial. Writes a normalized uniform
+  // read by the thermal kernel every step — immediate response, no restart.
+  const heater = { oilTempC: 20 };
+  gui
+    .add(heater, 'oilTempC', 20, 200, 1)
+    .name('Oil temperature (°C)')
+    .onChange((v: number) => {
+      heaterTempUniform.value = (v - 20) / 180;
+    });
 
   const readouts = { simMs: 0, particles: initialParticleCount };
 
@@ -87,11 +116,33 @@ export function createPanel({
   debugFolder.add(velocityView, 'visible').name('Velocity field');
   debugFolder.add(cflFactorUniform, 'value', 0.1, 1, 0.05).name('cflFactor');
 
+  // HEAT-05: particle heatmap toggle — writes the color-mode uniform, never
+  // rebuilds the material.
+  const colors = { mode: 'velocity' };
+  debugFolder
+    .add(colors, 'mode', ['velocity', 'temperature'])
+    .name('Particle colors')
+    .onChange((m: string) => {
+      particleColorModeUniform.value = m === 'temperature' ? 1 : 0;
+    });
+
+  // Thermal tunables (PITFALLS #15 manifest discipline: every non-physical
+  // constant a knob). alpha capped at 10 = the alpha·dt ≤ 1/6 stability bound.
+  debugFolder.add(thermal.buoyancy, 'value', 0, 100, 1).name('buoyancy');
+  debugFolder.add(thermal.kHeat, 'value', 0, 10, 0.1).name('kHeat');
+  debugFolder.add(thermal.kCool, 'value', 0, 10, 0.1).name('kCool');
+  debugFolder.add(thermal.alpha, 'value', 0, 10, 0.1).name('alpha');
+  debugFolder.add(thermal.tempPicBlend, 'value', 0, 1, 0.01).name('tempPicBlend');
+  debugFolder.add(thermal.muHot, 'value', 0, 0.5, 0.005).name('muHot');
+  debugFolder.add(thermal.viscosityColdRatio, 'value', 1, 40, 1).name('viscosityColdRatio');
+  debugFolder.add(thermal.muMax, 'value', 0, 2, 0.05).name('muMax');
+
   // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
-  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0 };
+  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0, meanT: 0 };
   debugFolder.add(diagnostics, 'maxV').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'nanCount').listen().disable();
   debugFolder.add(diagnostics, 'comHeight').decimals(4).listen().disable();
+  debugFolder.add(diagnostics, 'meanT').decimals(4).listen().disable();
   debugFolder.close();
 
   return { gui, stats, readouts, diagnostics, debugFolder };

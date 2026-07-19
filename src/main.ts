@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   const sim = new MlsMpmSimulator();
   await sim.init(renderer); // deterministic GPU init pass (after renderer.init())
   const particleView = createParticleView(sim);
-  scene.add(particleView);
+  scene.add(particleView.points);
 
   // REND-03: velocity-arrow debug view (default hidden, Debug folder toggle).
   const velocityView = createVelocityView(sim);
@@ -99,7 +99,8 @@ async function main(): Promise<void> {
   // corrected inside setParticleCount — oil level stays put).
   const applyParticleCount = (n: number): void => {
     sim.setParticleCount(n);
-    (particleView.geometry as THREE.InstancedBufferGeometry).instanceCount = sim.numParticles;
+    (particleView.points.geometry as THREE.InstancedBufferGeometry).instanceCount =
+      sim.numParticles;
     void timeControl.reset(renderer, sim.initKernel);
   };
 
@@ -110,6 +111,18 @@ async function main(): Promise<void> {
     timeControl,
     reset: () => timeControl.reset(renderer, sim.initKernel),
     cflFactorUniform: sim.cflFactorUniform,
+    heaterTempUniform: sim.heaterTempUniform,
+    thermal: {
+      buoyancy: sim.buoyancyUniform,
+      kHeat: sim.kHeatUniform,
+      kCool: sim.kCoolUniform,
+      alpha: sim.alphaUniform,
+      tempPicBlend: sim.tempPicBlendUniform,
+      muHot: sim.muHotUniform,
+      viscosityColdRatio: sim.viscosityColdRatioUniform,
+      muMax: sim.muMaxUniform,
+    },
+    particleColorModeUniform: particleView.colorModeUniform,
     hasTimestampQuery,
     initialParticleCount: sim.numParticles,
     setParticleCount: applyParticleCount,
@@ -164,6 +177,7 @@ async function main(): Promise<void> {
         panel.diagnostics.maxV = d.maxV;
         panel.diagnostics.nanCount = d.nanCount;
         panel.diagnostics.comHeight = d.comHeight;
+        panel.diagnostics.meanT = d.meanT;
         console.log(
           `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)}`,
         );

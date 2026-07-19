@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Completed 01-03-PLAN.md
-last_updated: "2026-07-19T22:09:13.805Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2026-07-19T22:57:51.683Z"
 last_activity: 2026-07-19
 progress:
   total_phases: 4
   completed_phases: 1
   total_plans: 8
-  completed_plans: 5
+  completed_plans: 6
   percent: 25
 ---
 
@@ -26,11 +26,11 @@ See: .planning/PROJECT.md (updated 2026-07-19)
 ## Current Position
 
 Phase: 2 (oil-surface-thermal) — EXECUTING
-Plan: 2 of 4
+Plan: 3 of 4
 Status: Ready to execute
 Last activity: 2026-07-19
 
-Progress: [██████░░░░] 63%
+Progress: [████████░░] 75%
 
 ## Performance Metrics
 
@@ -57,6 +57,7 @@ Progress: [██████░░░░] 63%
 | Phase 01 P03 | 22 min | 3 tasks | 5 files |
 | Phase 01 P04 | 42 min | 3 tasks | 3 files |
 | Phase 02 P01 | 16 min | 2 tasks | 4 files |
+| Phase 02 P02 | 45 min | 2 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -79,6 +80,7 @@ Recent decisions affecting current work:
 - [Phase 01-04]: FIXED_POINT_MULTIPLIER 1e7 -> 1e6: i32 overflow at 262144 left rest state CFL-pinned; 1e6 gives 10x headroom with noise floor unchanged — cflFactor-halving experiment isolated contribution magnitude as the cause (research Pitfall 4)
 - [Phase 01-04]: Soak noise floor at the budget: maxV in [7.27, 12.94] grid-units/s at 262144; soak pass bound is 2x floor; Safari 26.5 has timestamp-query and matches Chrome comHeight exactly — Recorded in BUDGET.md for later phases' regression checks
 - [Phase 02-01]: Thermal starting constants all live GUI knobs: kHeat 3, kCool 2, alpha 2, buoyancy 30, tempPicBlend 0.05, muHot 0.05, viscosityColdRatio 20, muMax 1.0 — Chosen within plan-prescribed ranges; 02-02 tunes for sustained convection cells. Hot sim-ms max 12.32ms vs 13.33ms bound — no budget action.
+- [Phase 02-02]: Tuned thermal defaults: buoyancy 40, kHeat 6, kCool 6, alpha 1 — sustained Rayleigh-Benard cells 6.5 min at fixed dial, meanT plateau 0.87, plumes cruise 6.4-11.0 vs CFL cap 24 — Strong symmetric BCs + low alpha preserve boundary layers; buoyancy 60 with weak BCs over-mixes (it2 washout); cold soak clean at final set
 
 ### Pending Todos
 
@@ -100,6 +102,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19T22:08:52.560Z
-Stopped at: Completed 01-03-PLAN.md
+Last session: 2026-07-19T22:57:51.675Z
+Stopped at: Completed 02-02-PLAN.md
 Resume file: None

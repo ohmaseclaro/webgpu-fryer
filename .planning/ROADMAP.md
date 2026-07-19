@@ -30,7 +30,13 @@ Decimal phases appear between their surrounding integers in numeric order.
   3. User can orbit and zoom the camera within sensible bounds, and can pause, resume, reset to clean oil, slow time, and single-step while paused — all without reloading the page
   4. User can toggle a velocity-field debug view (vectors or streamlines) showing the flow
   5. In a browser without WebGPU, a clear "requires WebGPU" message appears instead of a blank canvas
-**Plans**: TBD
+**Plans**: 4 plans
+
+Plans:
+- [ ] 01-01-PLAN.md — Walking Skeleton: Vite+TS scaffold, WebGPU gate, basin + bounded camera, MLS-MPM sim + points view animating
+- [ ] 01-02-PLAN.md — Fixed-timestep controller + CFL clamp; pause/resume/reset/slow-mo/single-step via lil-gui
+- [ ] 01-03-PLAN.md — stats-gl HUD + sim-ms timestamps, runtime particle count (restDensity∝count), velocity-arrow debug view, diag readback
+- [ ] 01-04-PLAN.md — Budget sweep (count-vs-ms curve), 10-min soak + hitch battery, Safari smoke — recorded in BUDGET.md
 **UI hint**: yes
 
 ### Phase 2: Oil Surface & Thermal
@@ -79,7 +85,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Fluid Foundation | 0/TBD | Not started | - |
+| 1. Fluid Foundation | 0/4 | Not started | - |
 | 2. Oil Surface & Thermal | 0/TBD | Not started | - |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

@@ -5,6 +5,7 @@ import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
 import { createParticleView } from './render/particleView';
 import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
+import { createPanel } from './ui/panel';
 
 // Sim domain is normalized [0,1]^3; the basin center sits at ~(0.5, 0.3, 0.5).
 const BASIN_CENTER = new THREE.Vector3(0.5, 0.3, 0.5);
@@ -84,12 +85,23 @@ async function main(): Promise<void> {
   // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
   const timeControl = new TimeControl();
 
+  // SIM-04/SIM-05: pause / time scale / step / reset + debug tunables.
+  createPanel({
+    timeControl,
+    reset: () => timeControl.reset(renderer, sim.initKernel),
+    cflFactorUniform: sim.cflFactorUniform,
+  });
+
   if (import.meta.env.DEV) {
     // Numeric camera-bounds probe for live UAT (dev server only).
     (window as unknown as Record<string, unknown>).__uatCamera = () => ({
       distance: camera.position.distanceTo(controls.target),
       polar: controls.getPolarAngle(),
       maxPolar: controls.maxPolarAngle,
+    });
+    (window as unknown as Record<string, unknown>).__uatTime = () => ({
+      paused: timeControl.paused,
+      timeScale: timeControl.timeScale,
     });
   }
 

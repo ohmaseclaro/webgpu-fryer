@@ -29,10 +29,28 @@ export class TimeControl {
 
   private readonly timer = new THREE.Timer();
   private accumulator = 0;
+  private singleStepQueued = false;
 
   constructor() {
     // Page Visibility API hookup — verified r185 Timer API.
     this.timer.connect(document);
+  }
+
+  /** Queue exactly one fixed step at DT. Only acts while paused (SIM-05);
+   * while running it is a no-op. */
+  requestStep(): void {
+    if (this.paused) this.singleStepQueued = true;
+  }
+
+  /**
+   * SIM-04: restore the deterministic clean-oil state by re-running the GPU
+   * init kernel — zero CPU upload (research Pattern 4). Works both paused and
+   * running.
+   */
+  async reset(renderer: THREE.WebGPURenderer, initKernel: THREE.ComputeNode): Promise<void> {
+    this.accumulator = 0;
+    this.singleStepQueued = false;
+    await renderer.computeAsync(initKernel);
   }
 
   /**
@@ -42,7 +60,14 @@ export class TimeControl {
   update(stepFn: (dt: number) => void): void {
     this.timer.update();
     const delta = this.timer.getDelta();
-    if (this.paused) return;
+    if (this.paused) {
+      // Frozen exactly: zero compute dispatches unless a single step is queued.
+      if (this.singleStepQueued) {
+        this.singleStepQueued = false;
+        stepFn(DT);
+      }
+      return;
+    }
 
     this.accumulator += Math.min(delta, MAX_FRAME_DELTA);
     let steps = 0;

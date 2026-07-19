@@ -48,6 +48,7 @@ The oil's behavior emerges naturally from real physical simulation — heating, 
 - **Tech**: WebGPU compute required — full GPU particle fluid was chosen over a WebGL2-compatible heightfield hybrid for maximum emergent realism.
 - **Performance**: ~60fps on the author's Apple Silicon Mac — simulation resolution is tuned to this budget, not to broad hardware.
 - **Realism**: Physical accuracy is the top priority; when fidelity and convenience conflict, fidelity wins within the real-time budget.
+- **Verification**: Nothing is "done" on claims alone. Final acceptance requires live UAT by the agent in the in-app browser: launch the app, capture a burst of screenshots ~1s apart to confirm the simulation is actually animating (bubbles moving, waves propagating), exercise the temperature control and object drops, and check the console for errors. Static "it compiles" or a single screenshot is not sufficient.
 
 ## Key Decisions
 
@@ -78,4 +79,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-07-19 after initialization*
+*Last updated: 2026-07-19 after initialization (added live-UAT verification constraint)*

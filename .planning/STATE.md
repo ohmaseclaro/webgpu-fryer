@@ -3,14 +3,14 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Roadmap + state created; ready for `/gsd-plan-phase 1`
-last_updated: "2026-07-19T19:49:49.323Z"
+stopped_at: Completed 01-02-PLAN.md
+last_updated: "2026-07-19T20:05:01.339Z"
 last_activity: 2026-07-19
 progress:
   total_phases: 4
   completed_phases: 0
   total_plans: 4
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -26,11 +26,11 @@ See: .planning/PROJECT.md (updated 2026-07-19)
 ## Current Position
 
 Phase: 1 (fluid-foundation) — EXECUTING
-Plan: 2 of 4
+Plan: 3 of 4
 Status: Ready to execute
 Last activity: 2026-07-19
 
-Progress: [███░░░░░░░] 25%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
@@ -53,6 +53,7 @@ Progress: [███░░░░░░░] 25%
 
 *Updated after each plan completion*
 | Phase 01 P01 | 23 min | 2 tasks | 9 files |
+| Phase 01-fluid-foundation P02 | 13 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -67,6 +68,7 @@ Recent decisions affecting current work:
 - Roadmap: Phase 1's measured particle budget on the target Mac gates all later phase scopes
 - [Phase 01-01]: TypeScript pinned 5.9.3 — TS 7.0.2 native compiler hangs (>6 min, 5 GB RSS) on deep TSL generic chains; fallback pre-authorized by research
 - [Phase 01-01]: Wall band unified on fluid cells [2,62] — Grid BCs, particle clamp, rounded-box force, and basin mesh must share the 2/64 and 62/64 planes (research Pitfall 7)
+- [Phase 01-02]: CFL clamp at end of g2p in grid units (bound = cflFactor/dt); single-step runs at DT exactly; TimeControl grants steps, main.ts stays sole compute caller — Research Pattern 3/Pitfall 4; SIM-05; responsibility map
 
 ### Pending Todos
 
@@ -88,6 +90,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19T19:49:39.603Z
-Stopped at: Roadmap + state created; ready for `/gsd-plan-phase 1`
+Last session: 2026-07-19T20:05:01.332Z
+Stopped at: Completed 01-02-PLAN.md
 Resume file: None

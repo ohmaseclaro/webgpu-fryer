@@ -9,9 +9,9 @@
 
 - [x] **SIM-01**: User sees a real-time 3D rectangular fryer basin filled with oil, running at ~60fps on the target Apple Silicon Mac
 - [x] **SIM-02**: Oil is a GPU particle fluid (MLS-MPM-class) computed on WebGPU at the empirically measured particle budget
-- [ ] **SIM-03**: Oil at rest stays at rest — no visible volume drift, energy injection, or particle explosion over a 10-minute soak
-- [ ] **SIM-04**: User can pause, resume, and reset to clean oil without reloading the page
-- [ ] **SIM-05**: User can slow time (slow-motion) and single-step the simulation while paused
+- [x] **SIM-03**: Oil at rest stays at rest — no visible volume drift, energy injection, or particle explosion over a 10-minute soak
+- [x] **SIM-04**: User can pause, resume, and reset to clean oil without reloading the page
+- [x] **SIM-05**: User can slow time (slow-motion) and single-step the simulation while paused
 - [x] **SIM-06**: User without WebGPU sees a clear "requires WebGPU" message instead of a blank canvas
 
 ### Thermal
@@ -84,9 +84,9 @@ Which phases cover which requirements. Updated during roadmap creation.
 |-------------|-------|--------|
 | SIM-01 | Phase 1 | Complete |
 | SIM-02 | Phase 1 | Complete |
-| SIM-03 | Phase 1 | Pending |
-| SIM-04 | Phase 1 | Pending |
-| SIM-05 | Phase 1 | Pending |
+| SIM-03 | Phase 1 | Complete |
+| SIM-04 | Phase 1 | Complete |
+| SIM-05 | Phase 1 | Complete |
 | SIM-06 | Phase 1 | Complete |
 | REND-03 | Phase 1 | Pending |
 | UI-01 | Phase 1 | Complete |

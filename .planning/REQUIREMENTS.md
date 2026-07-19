@@ -82,13 +82,38 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| (populated by roadmap) | | |
+| SIM-01 | Phase 1 | Pending |
+| SIM-02 | Phase 1 | Pending |
+| SIM-03 | Phase 1 | Pending |
+| SIM-04 | Phase 1 | Pending |
+| SIM-05 | Phase 1 | Pending |
+| SIM-06 | Phase 1 | Pending |
+| REND-03 | Phase 1 | Pending |
+| UI-01 | Phase 1 | Pending |
+| UI-03 | Phase 1 | Pending |
+| HEAT-01 | Phase 2 | Pending |
+| HEAT-02 | Phase 2 | Pending |
+| HEAT-03 | Phase 2 | Pending |
+| HEAT-05 | Phase 2 | Pending |
+| REND-01 | Phase 2 | Pending |
+| REND-02 | Phase 2 | Pending |
+| OBJ-01 | Phase 3 | Pending |
+| OBJ-02 | Phase 3 | Pending |
+| OBJ-05 | Phase 3 | Pending |
+| OBJ-06 | Phase 3 | Pending |
+| HEAT-04 | Phase 3 | Pending |
+| BUBL-01 | Phase 4 | Pending |
+| BUBL-02 | Phase 4 | Pending |
+| BUBL-03 | Phase 4 | Pending |
+| OBJ-03 | Phase 4 | Pending |
+| OBJ-04 | Phase 4 | Pending |
+| UI-02 | Phase 4 | Pending |
 
 **Coverage:**
 - v1 requirements: 26 total
-- Mapped to phases: 0
-- Unmapped: 26 ⚠️
+- Mapped to phases: 26
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-07-19*
-*Last updated: 2026-07-19 after initial definition*
+*Last updated: 2026-07-19 after roadmap creation (traceability populated)*

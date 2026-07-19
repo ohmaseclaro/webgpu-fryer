@@ -1,0 +1,461 @@
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  If,
+  Loop as _Loop,
+  Return,
+  array as _array,
+  atomicAdd,
+  atomicLoad,
+  atomicStore,
+  clamp,
+  float,
+  hash,
+  instanceIndex,
+  instancedArray as _instancedArray,
+  int,
+  ivec3,
+  mat3 as _mat3,
+  max,
+  pow,
+  step,
+  struct,
+  uint,
+  uniform,
+  vec3,
+  vec4,
+} from 'three/tsl';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type TslNode = any;
+
+// @types/three@0.185.1 TSL typings lag the r185 runtime API (struct-typed
+// instancedArray, mat3(0)/mat3(9 scalars), object-form Loop, array().element()).
+// All four forms are used verbatim by the official webgpu_compute_particles_fluid
+// example, so loosen the types at this boundary only.
+const instancedArray = _instancedArray as unknown as (...args: unknown[]) => TslNode;
+const mat3 = _mat3 as unknown as (...args: unknown[]) => TslNode;
+const Loop = _Loop as unknown as (...args: unknown[]) => void;
+const array = _array as unknown as (...args: unknown[]) => TslNode;
+
+// MLS-MPM simulator ported from the official three.js r185 example
+// `webgpu_compute_particles_fluid` (which follows matsuoka-601/WebGPU-Ocean),
+// with runtime-count guards from holtsetio/flow.
+//
+// Unit system (official example, adopted wholesale — do NOT mix with flow's
+// grid-unit constants): positions normalized [0,1]^3, gridPos = position *
+// GRID_SIZE, dt in seconds, particle velocities stored in grid units/second.
+
+export const GRID_SIZE = 64;
+export const MAX_PARTICLES = 262144; // 8192 * 32 pre-allocated; runtime slider arrives in plan 01-03
+export const NUM_PARTICLES = 32768; // active count this plan (official example default)
+
+const FIXED_POINT_MULTIPLIER = 1e7;
+const STIFFNESS = 50;
+const REST_DENSITY = 1.5;
+const DYNAMIC_VISCOSITY = 0.1;
+const GRAVITY = -96;
+const WORKGROUP_SIZE = 64;
+
+// Basin geometry in grid cells: fluid occupies cells [2, 62]; the guard band
+// (<2 and >=62 per axis) is the wall/floor. The basin mesh inner faces sit on
+// the same 2/64 and 62/64 planes. Keep band + clamp + wall force consistent
+// (research Pitfall 7 — never change one of them independently).
+const WALL_CELLS = 2;
+const CORNER_RADIUS_CELLS = 3; // rounded interior corners of the fryer tub
+
+const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
+
+type Kernel = TslNode;
+
+export class MlsMpmSimulator {
+  readonly particleBuffer: Kernel;
+
+  readonly numParticlesUniform = uniform(NUM_PARTICLES, 'uint');
+  readonly dtUniform = uniform(1 / 60);
+  readonly stiffnessUniform = uniform(STIFFNESS);
+  readonly restDensityUniform = uniform(REST_DENSITY);
+  readonly dynamicViscosityUniform = uniform(DYNAMIC_VISCOSITY);
+  readonly gravityUniform = uniform(new THREE.Vector3(0, GRAVITY, 0));
+
+  readonly initKernel: Kernel;
+  private readonly clearGridKernel: Kernel;
+  private readonly p2g1Kernel: Kernel;
+  private readonly p2g2Kernel: Kernel;
+  private readonly updateGridKernel: Kernel;
+  private readonly g2pKernel: Kernel;
+
+  constructor() {
+    // --- Buffers (official example, exact) -------------------------------
+    const particleStruct = struct({
+      position: { type: 'vec3' },
+      velocity: { type: 'vec3' },
+      C: { type: 'mat3' },
+    });
+    this.particleBuffer = instancedArray(MAX_PARTICLES, particleStruct);
+
+    const cellStruct = struct({
+      x: { type: 'int', atomic: true },
+      y: { type: 'int', atomic: true },
+      z: { type: 'int', atomic: true },
+      mass: { type: 'int', atomic: true },
+    });
+    const cellBuffer = instancedArray(CELL_COUNT, cellStruct);
+    const cellBufferFloat = instancedArray(CELL_COUNT, 'vec4'); // decoded velocity + mass
+
+    // WebGPU only has int atomics: encode floats as fixed-point i32.
+    const encodeFixedPoint = (f32: Kernel) => int(f32.mul(FIXED_POINT_MULTIPLIER));
+    const decodeFixedPoint = (i32: Kernel) => float(i32).div(FIXED_POINT_MULTIPLIER);
+
+    const cellPtrOf = (cellX: Kernel) =>
+      cellX.x
+        .mul(int(GRID_SIZE * GRID_SIZE))
+        .add(cellX.y.mul(int(GRID_SIZE)))
+        .add(cellX.z);
+
+    const particleGuard = () => {
+      If(instanceIndex.greaterThanEqual(uint(this.numParticlesUniform)), () => {
+        Return();
+      });
+    };
+
+    // Quadratic B-spline weights shared by p2g1/p2g2/g2p.
+    const bsplineWeights = (cellDiff: Kernel) => {
+      const w0 = float(0.5).mul(float(0.5).sub(cellDiff)).mul(float(0.5).sub(cellDiff));
+      const w1 = float(0.75).sub(cellDiff.mul(cellDiff));
+      const w2 = float(0.5).mul(float(0.5).add(cellDiff)).mul(float(0.5).add(cellDiff));
+      return array([w0, w1, w2]).toConst('weights');
+    };
+
+    // --- initKernel: deterministic jittered lattice (research Pattern 4) --
+    // Fills the basin interior's lower ~45% (x/z inside the wall band, y from
+    // the floor up). Doubles as the Reset path in plan 01-02.
+    const spawnMin = (WALL_CELLS + 1) / GRID_SIZE;
+    const spawnWidth = (GRID_SIZE - 2 * (WALL_CELLS + 1)) / GRID_SIZE;
+    const interiorHeight = (GRID_SIZE - 2 * WALL_CELLS) / GRID_SIZE;
+    const spawnHeight = 0.45 * interiorHeight;
+    const latticeStep = Math.cbrt((spawnWidth * spawnWidth * spawnHeight) / NUM_PARTICLES);
+    const nx = Math.max(1, Math.round(spawnWidth / latticeStep));
+    const nz = nx;
+    const ny = Math.ceil(NUM_PARTICLES / (nx * nz));
+    const spacing = new THREE.Vector3(spawnWidth / nx, spawnHeight / ny, spawnWidth / nz);
+    const posMin = WALL_CELLS / GRID_SIZE;
+    const posMax = (GRID_SIZE - WALL_CELLS) / GRID_SIZE;
+
+    this.initKernel = Fn(() => {
+      particleGuard();
+
+      const i = int(instanceIndex).mod(int(nx));
+      const k = int(instanceIndex).div(int(nx)).mod(int(nz));
+      const j = int(instanceIndex).div(int(nx * nz));
+      const jitter = vec3(
+        hash(instanceIndex),
+        hash(instanceIndex.add(uint(1301))),
+        hash(instanceIndex.add(uint(2707))),
+      )
+        .sub(0.5)
+        .mul(0.8);
+      const latticePos = vec3(float(i), float(j), float(k)).add(0.5).add(jitter);
+      const position = vec3(spawnMin)
+        .add(latticePos.mul(vec3(spacing.x, spacing.y, spacing.z)))
+        .toVar();
+
+      const particle = this.particleBuffer.element(instanceIndex);
+      particle.get('position').assign(clamp(position, vec3(posMin), vec3(posMax)));
+      particle.get('velocity').assign(vec3(0));
+      particle.get('C').assign(mat3(0));
+    })()
+      .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('initKernel');
+
+    // --- 1. clearGrid ----------------------------------------------------
+    this.clearGridKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(CELL_COUNT)), () => {
+        Return();
+      });
+      atomicStore(cellBuffer.element(instanceIndex).get('x'), 0);
+      atomicStore(cellBuffer.element(instanceIndex).get('y'), 0);
+      atomicStore(cellBuffer.element(instanceIndex).get('z'), 0);
+      atomicStore(cellBuffer.element(instanceIndex).get('mass'), 0);
+    })()
+      .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
+      .setName('clearGridKernel');
+
+    // --- 2. p2g1: scatter mass + APIC momentum (fixed-point atomicAdd) ----
+    this.p2g1Kernel = Fn(() => {
+      particleGuard();
+
+      const particlePosition = this.particleBuffer
+        .element(instanceIndex)
+        .get('position')
+        .toConst('particlePosition');
+      const particleVelocity = this.particleBuffer
+        .element(instanceIndex)
+        .get('velocity')
+        .toConst('particleVelocity');
+      const C = this.particleBuffer.element(instanceIndex).get('C').toConst('C');
+
+      const gridPosition = particlePosition.mul(GRID_SIZE).toVar();
+      const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
+      const cellDiff = gridPosition.fract().sub(0.5).toConst('cellDiff');
+      const weights = bsplineWeights(cellDiff);
+
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const cellDist = vec3(cellX).add(0.5).sub(gridPosition).toConst('cellDist');
+            const Q = C.mul(cellDist);
+
+            const massContrib = weight; // particle mass = 1.0
+            const velContrib = massContrib.mul(particleVelocity.add(Q)).toConst('velContrib');
+            const cell = cellBuffer.element(cellPtrOf(cellX));
+
+            atomicAdd(cell.get('x'), encodeFixedPoint(velContrib.x));
+            atomicAdd(cell.get('y'), encodeFixedPoint(velContrib.y));
+            atomicAdd(cell.get('z'), encodeFixedPoint(velContrib.z));
+            atomicAdd(cell.get('mass'), encodeFixedPoint(massContrib));
+          });
+        });
+      });
+    })()
+      .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('p2g1Kernel');
+
+    // --- 3. p2g2: density -> EOS pressure + viscous stress scatter --------
+    this.p2g2Kernel = Fn(() => {
+      particleGuard();
+
+      const particlePosition = this.particleBuffer
+        .element(instanceIndex)
+        .get('position')
+        .toConst('particlePosition');
+      const gridPosition = particlePosition.mul(GRID_SIZE).toVar();
+
+      const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
+      const cellDiff = gridPosition.fract().sub(0.5).toConst('cellDiff');
+      const weights = bsplineWeights(cellDiff);
+
+      const density = float(0).toVar('density');
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const cell = cellBuffer.element(cellPtrOf(cellX));
+            const mass = decodeFixedPoint(atomicLoad(cell.get('mass')));
+            density.addAssign(mass.mul(weight));
+          });
+        });
+      });
+
+      const volume = float(1).div(density);
+      // EOS: max(0, (rho/rho0)^5 - 1) * stiffness — the max() prevents
+      // negative-pressure clumping.
+      const pressure = max(
+        0.0,
+        pow(density.div(this.restDensityUniform), 5.0).sub(1).mul(this.stiffnessUniform),
+      ).toConst('pressure');
+      const stress = mat3(
+        pressure.negate(),
+        0,
+        0,
+        0,
+        pressure.negate(),
+        0,
+        0,
+        0,
+        pressure.negate(),
+      ).toVar('stress');
+      const dudv = this.particleBuffer.element(instanceIndex).get('C').toConst('C');
+
+      // Viscosity is native to the constitutive model: this line becomes
+      // temperature-dependent in Phase 2.
+      const strain = dudv.add(dudv.transpose());
+      stress.addAssign(strain.mul(this.dynamicViscosityUniform));
+      const eq16Term0 = volume.mul(-4).mul(stress).mul(this.dtUniform);
+
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const cellDist = vec3(cellX).add(0.5).sub(gridPosition).toConst('cellDist');
+            const momentum = eq16Term0.mul(weight).mul(cellDist).toConst('momentum');
+
+            const cell = cellBuffer.element(cellPtrOf(cellX));
+            atomicAdd(cell.get('x'), encodeFixedPoint(momentum.x));
+            atomicAdd(cell.get('y'), encodeFixedPoint(momentum.y));
+            atomicAdd(cell.get('z'), encodeFixedPoint(momentum.z));
+          });
+        });
+      });
+    })()
+      .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('p2g2Kernel');
+
+    // --- 4. updateGrid: decode atomics, normalize, free-slip wall BCs -----
+    this.updateGridKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(CELL_COUNT)), () => {
+        Return();
+      });
+
+      const cell = cellBuffer.element(instanceIndex);
+      const mass = decodeFixedPoint(atomicLoad(cell.get('mass'))).toConst();
+      If(mass.lessThanEqual(0), () => {
+        Return();
+      });
+
+      const vx = decodeFixedPoint(atomicLoad(cell.get('x'))).div(mass).toVar();
+      const vy = decodeFixedPoint(atomicLoad(cell.get('y'))).div(mass).toVar();
+      const vz = decodeFixedPoint(atomicLoad(cell.get('z'))).div(mass).toVar();
+
+      const x = int(instanceIndex).div(int(GRID_SIZE * GRID_SIZE));
+      const y = int(instanceIndex).div(int(GRID_SIZE)).mod(int(GRID_SIZE));
+      const z = int(instanceIndex).mod(int(GRID_SIZE));
+
+      // Free-slip: zero the normal velocity component inside the wall guard
+      // band (<WALL_CELLS / >=GRID_SIZE-WALL_CELLS per axis).
+      If(
+        x.lessThan(int(WALL_CELLS)).or(x.greaterThan(int(GRID_SIZE - WALL_CELLS - 1))),
+        () => {
+          vx.assign(0);
+        },
+      );
+      If(
+        y.lessThan(int(WALL_CELLS)).or(y.greaterThan(int(GRID_SIZE - WALL_CELLS - 1))),
+        () => {
+          vy.assign(0);
+        },
+      );
+      If(
+        z.lessThan(int(WALL_CELLS)).or(z.greaterThan(int(GRID_SIZE - WALL_CELLS - 1))),
+        () => {
+          vz.assign(0);
+        },
+      );
+
+      cellBufferFloat.element(instanceIndex).assign(vec4(vx, vy, vz, mass));
+    })()
+      .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
+      .setName('updateGridKernel');
+
+    // --- 5. g2p: gather, rebuild C = 4B, gravity, advect, wall handling ---
+    // Rounded-box container force (official example): the fryer tub interior
+    // has walls on the 2/62-cell planes with rounded corners.
+    const clampToRoundedBox = (pos: Kernel, box: Kernel, radius: Kernel) => {
+      const result = pos.sub(0.5).toVar();
+      const pp = step(box, result.abs()).mul(result.add(box.negate().mul(result.sign())));
+      const ppLen = pp.length().toVar();
+      const dist = ppLen.sub(radius);
+      If(dist.greaterThan(0.0), () => {
+        result.subAssign(pp.normalize().mul(dist).mul(1.3));
+      });
+      result.addAssign(0.5);
+      return result;
+    };
+
+    this.g2pKernel = Fn(() => {
+      particleGuard();
+
+      const particlePosition = this.particleBuffer
+        .element(instanceIndex)
+        .get('position')
+        .toVar('particlePosition');
+      const gridPosition = particlePosition.mul(GRID_SIZE).toVar();
+      const particleVelocity = vec3(0).toVar();
+
+      const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
+      const cellDiff = gridPosition.fract().sub(0.5).toConst('cellDiff');
+      const weights = bsplineWeights(cellDiff);
+
+      const B = mat3(0).toVar('B');
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const cellDist = vec3(cellX).add(0.5).sub(gridPosition).toConst('cellDist');
+
+            const weightedVelocity = cellBufferFloat
+              .element(cellPtrOf(cellX))
+              .xyz.mul(weight)
+              .toConst('weightedVelocity');
+            const term = mat3(
+              weightedVelocity.mul(cellDist.x),
+              weightedVelocity.mul(cellDist.y),
+              weightedVelocity.mul(cellDist.z),
+            );
+            B.addAssign(term);
+            particleVelocity.addAssign(weightedVelocity);
+          });
+        });
+      });
+
+      this.particleBuffer.element(instanceIndex).get('C').assign(B.mul(4));
+
+      // gravity
+      particleVelocity.addAssign(this.gravityUniform.mul(this.dtUniform));
+
+      // scale from grid units to normalized [0,1] for advection
+      particleVelocity.divAssign(vec3(GRID_SIZE));
+
+      // advect
+      particlePosition.addAssign(particleVelocity.mul(this.dtUniform));
+
+      // clamp position so no 3x3x3 neighborhood ever indexes off-grid
+      particlePosition.assign(
+        clamp(
+          particlePosition,
+          vec3(WALL_CELLS / GRID_SIZE),
+          vec3((GRID_SIZE - WALL_CELLS) / GRID_SIZE),
+        ),
+      );
+
+      // soft force keeping particles inside the rounded-corner tub interior
+      const innerBox = vec3((GRID_SIZE / 2 - WALL_CELLS - CORNER_RADIUS_CELLS) / GRID_SIZE);
+      const innerRadius = float(CORNER_RADIUS_CELLS / GRID_SIZE);
+      const posNext = particlePosition
+        .add(particleVelocity.mul(this.dtUniform).mul(2.0))
+        .toConst('posNext');
+      const posNextClamped = clampToRoundedBox(posNext, innerBox, innerRadius);
+      particleVelocity.addAssign(posNextClamped.sub(posNext));
+
+      // back to grid units for storage
+      particleVelocity.mulAssign(vec3(GRID_SIZE));
+
+      this.particleBuffer.element(instanceIndex).get('position').assign(particlePosition);
+      this.particleBuffer.element(instanceIndex).get('velocity').assign(particleVelocity);
+    })()
+      .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('g2pKernel');
+  }
+
+  /** Run the deterministic GPU init pass. Call AFTER `await renderer.init()`. */
+  async init(renderer: THREE.WebGPURenderer): Promise<void> {
+    await renderer.computeAsync(this.initKernel);
+  }
+
+  /** One sim step: the 5-kernel MLS-MPM chain at the given dt (seconds). */
+  step(renderer: THREE.WebGPURenderer, dt: number): void {
+    this.dtUniform.value = dt;
+    renderer.compute(this.clearGridKernel);
+    renderer.compute(this.p2g1Kernel);
+    renderer.compute(this.p2g2Kernel);
+    renderer.compute(this.updateGridKernel);
+    renderer.compute(this.g2pKernel);
+  }
+}

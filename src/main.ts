@@ -2,6 +2,8 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { createBasin } from './render/basin';
+import { createParticleView } from './render/particleView';
+import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
 
 // Sim domain is normalized [0,1]^3; the basin center sits at ~(0.5, 0.3, 0.5).
 const BASIN_CENTER = new THREE.Vector3(0.5, 0.3, 0.5);
@@ -74,6 +76,10 @@ async function main(): Promise<void> {
 
   scene.add(createBasin());
 
+  const sim = new MlsMpmSimulator();
+  await sim.init(renderer); // deterministic GPU init pass (after renderer.init())
+  scene.add(createParticleView(sim));
+
   if (import.meta.env.DEV) {
     // Numeric camera-bounds probe for live UAT (dev server only).
     (window as unknown as Record<string, unknown>).__uatCamera = () => ({
@@ -91,9 +97,12 @@ async function main(): Promise<void> {
 
   renderer.setAnimationLoop(() => {
     controls.update();
+    // Plain per-frame stepping — replaced by timeControl in plan 01-02.
+    sim.step(renderer, 1 / 60);
     renderer.render(scene, camera);
     // trackTimestamp requires draining the query pool; HUD readout arrives in plan 01-03.
     if (renderer.hasFeature('timestamp-query')) {
+      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE);
       void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER);
     }
   });

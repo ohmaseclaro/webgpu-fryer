@@ -85,6 +85,10 @@ type Kernel = TslNode;
 export class MlsMpmSimulator {
   readonly particleBuffer: Kernel;
 
+  /** Decoded grid buffer (vec4: xyz = velocity, w = mass), written by
+   * updateGrid each step. Consumed by the velocity debug view (REND-03). */
+  readonly cellBufferFloat: Kernel;
+
   /** Current active particle count (CPU-known; mirror of numParticlesUniform). */
   numParticles = NUM_PARTICLES;
 
@@ -126,6 +130,7 @@ export class MlsMpmSimulator {
     });
     const cellBuffer = instancedArray(CELL_COUNT, cellStruct);
     const cellBufferFloat = instancedArray(CELL_COUNT, 'vec4'); // decoded velocity + mass
+    this.cellBufferFloat = cellBufferFloat;
 
     // WebGPU only has int atomics: encode floats as fixed-point i32.
     const encodeFixedPoint = (f32: Kernel) => int(f32.mul(FIXED_POINT_MULTIPLIER));
@@ -329,6 +334,11 @@ export class MlsMpmSimulator {
       const cell = cellBuffer.element(instanceIndex);
       const mass = decodeFixedPoint(atomicLoad(cell.get('mass'))).toConst();
       If(mass.lessThanEqual(0), () => {
+        // Zero the decoded buffer for empty cells — without this, cells the
+        // fluid has ever visited keep stale velocity/mass and the velocity
+        // debug view (REND-03) shows phantom arrows. The sim itself never
+        // gathers from empty cells (their neighborhoods always have mass).
+        cellBufferFloat.element(instanceIndex).assign(vec4(0));
         Return();
       });
 

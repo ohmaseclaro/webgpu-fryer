@@ -17,6 +17,8 @@ export interface PanelOptions {
   initialParticleCount: number;
   /** Applies the new count to sim + views and respawns (main.ts wiring). */
   setParticleCount: (n: number) => void;
+  /** Velocity-arrow debug view (REND-03); toggled via its `visible` flag. */
+  velocityView: THREE.Object3D;
 }
 
 export interface Panel {
@@ -42,6 +44,7 @@ export function createPanel({
   hasTimestampQuery,
   initialParticleCount,
   setParticleCount,
+  velocityView,
 }: PanelOptions): Panel {
   // UI-03 HUD: FPS, CPU, GPU (render-pass ms) and CPT (compute-pass ms) panels.
   const stats = new Stats({ trackGPU: true, trackCPT: true });
@@ -78,6 +81,7 @@ export function createPanel({
     .disable();
 
   const debugFolder = gui.addFolder('Debug');
+  debugFolder.add(velocityView, 'visible').name('Velocity field');
   debugFolder.add(cflFactorUniform, 'value', 0.1, 1, 0.05).name('cflFactor');
   debugFolder.close();
 

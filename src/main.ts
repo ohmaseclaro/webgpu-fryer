@@ -4,6 +4,7 @@ import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
 import { createParticleView } from './render/particleView';
+import { createVelocityView } from './render/velocityView';
 import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
 import { createPanel } from './ui/panel';
 
@@ -83,6 +84,10 @@ async function main(): Promise<void> {
   const particleView = createParticleView(sim);
   scene.add(particleView);
 
+  // REND-03: velocity-arrow debug view (default hidden, Debug folder toggle).
+  const velocityView = createVelocityView(sim);
+  scene.add(velocityView);
+
   // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
   const timeControl = new TimeControl();
 
@@ -108,6 +113,7 @@ async function main(): Promise<void> {
     hasTimestampQuery,
     initialParticleCount: sim.numParticles,
     setParticleCount: applyParticleCount,
+    velocityView,
   });
 
   if (import.meta.env.DEV) {

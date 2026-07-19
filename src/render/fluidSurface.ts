@@ -3,19 +3,30 @@ import {
   Discard,
   Fn,
   If,
+  Loop as _Loop,
+  abs,
   cameraProjectionMatrix,
   cameraViewMatrix,
+  ceil,
   clamp,
+  cross,
+  dot,
   float,
   instanceIndex,
+  int,
   ivec2,
   max,
+  min,
+  normalize,
   positionGeometry,
+  pow,
+  screenCoordinate,
   screenUV,
   sqrt,
   textureLoad,
   uniform,
   varying,
+  vec2,
   vec3,
   vec4,
 } from 'three/tsl';
@@ -24,6 +35,10 @@ import { createBasin } from './basin';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TslNode = any;
+
+// @types/three lags the r185 object-form Loop (same boundary loosening as
+// mlsMpmSimulator.ts).
+const Loop = _Loop as unknown as (...args: unknown[]) => void;
 
 // Screen-space fluid renderer (REND-01/REND-02 front half) — a TSL port of
 // matsuoka-601/Splash's pipeline: sphere-impostor depth sprites into an
@@ -40,6 +55,11 @@ type TslNode = any;
  * anything ≥ 1e4 as background (Splash narrowRangeFilter.wgsl L22). */
 const DEPTH_CLEAR = 1e6;
 const BACKGROUND_DEPTH = 1e4;
+/** Dynamic filter radius cap (Splash fluidRender.ts L54). */
+const MAX_FILTER_SIZE = 50;
+/** Keep in sync with the sun in main.ts — preview lighting only; the real
+ * golden composite (02-04) owns final lighting. */
+const SUN_DIR = new THREE.Vector3(2.5, 4, 1.5).normalize();
 
 export class FluidSurface {
   /** SSF target scale relative to canvas CSS pixels (Debug knob). */
@@ -48,6 +68,28 @@ export class FluidSurface {
   /** Sphere-impostor radius in world units. Inter-particle spacing at rest is
    * ≈ 0.007 (research Pitfall 1), so the default slightly overlaps spheres. */
   readonly spriteRadiusUniform = uniform(0.008);
+
+  // Narrow-range filter knobs (research Open Question 2: the four coupling
+  // knobs — radius, threshold, mu, blur size — all live in Debug). The
+  // thresholds are RADIUS-RELATIVE (Pitfall 1, the make-or-break rescale):
+  // Splash's literals are depthThreshold = 10×radius and mu = 3×radius
+  // (narrowRangeFilter.wgsl L31-32, radius 0.6 in its ~64-unit world), so the
+  // same ratios reproduce its tuning in our [0,1] world at any radius.
+  /** Narrow-range window half-width, in particle radii (Splash: 10). */
+  readonly depthThresholdRatioUniform = uniform(10);
+  /** High-outlier clamp offset, in particle radii (Splash: 3). */
+  readonly muRatioUniform = uniform(3);
+  /** Gaussian support scale in the projected-size formula (Splash: 12). */
+  blurFilterSize = 12;
+
+  /** (blurFilterSize · diameter · 0.05 · h/2) / tan(fov/2) — recomputed
+   * per frame CPU-side (fluidRender.ts L67). */
+  private readonly projectedParticleConstantUniform = uniform(1);
+  /** 1/P[0][0], 1/P[1][1] — view-position reconstruction from linear depth. */
+  private readonly invP00Uniform = uniform(1);
+  private readonly invP11Uniform = uniform(1);
+  /** Sun direction in view space (preview lambert/specular). */
+  private readonly lightDirViewUniform = uniform(new THREE.Vector3(0, 1, 0));
 
   /** Basin scene (color + depth) — refraction/occlusion source for the
    * 02-04 golden composite; the preview composite reads its color. */
@@ -58,10 +100,18 @@ export class FluidSurface {
    * DepthTexture across two targets breaks r185's WebGPU backend on
    * resize — destroyed-texture validation errors). */
   private readonly depthRT: THREE.RenderTarget;
+  /** Ping-pong partner for the separable filter passes (r32float, no depth). */
+  private readonly tmpRT: THREE.RenderTarget;
 
   private readonly spriteScene: THREE.Scene;
   private readonly spriteGeometry: THREE.InstancedBufferGeometry;
   private readonly compositeQuad: THREE.QuadMesh;
+  /** Narrow-range filter passes: X (depthRT→tmpRT), Y (tmpRT→depthRT),
+   * 2D A (depthRT→tmpRT), 2D B (tmpRT→depthRT). */
+  private readonly filterQuadX: THREE.QuadMesh;
+  private readonly filterQuadY: THREE.QuadMesh;
+  private readonly filterQuad2DA: THREE.QuadMesh;
+  private readonly filterQuad2DB: THREE.QuadMesh;
 
   /** depthRT/sceneRT pixel size — composite maps screenUV → texel coords. */
   private readonly texSizeUniform = uniform(new THREE.Vector2(1, 1));
@@ -82,6 +132,12 @@ export class FluidSurface {
       format: THREE.RedFormat,
       type: THREE.FloatType,
       depthBuffer: true,
+    });
+
+    this.tmpRT = new THREE.RenderTarget(1, 1, {
+      format: THREE.RedFormat,
+      type: THREE.FloatType,
+      depthBuffer: false,
     });
 
     // --- Depth sprite pass: instanced camera-facing quads -----------------
@@ -156,24 +212,201 @@ export class FluidSurface {
     });
     this.spriteScene.add(occluder);
 
-    // --- Preview composite (task 1: raw depth shading) --------------------
-    // Replaced by the shaded-normals preview in task 2, then the golden
-    // composite in 02-04. Reads depthRT via textureLoad (no filtering — no
-    // float32-filterable dependency), backgrounds show the basin scene.
+    // --- Narrow-range depth filter (Truong & Yuksel 2018) -----------------
+    // Faithful TSL port of Splash narrowRangeFilter.wgsl (155 lines, fetched
+    // and read): dynamic Gaussian radius from the projected particle size,
+    // low-outlier rejection, high-outlier clamping to depth+mu, thresholds
+    // widening as valid samples arrive. No wgslFn needed (research A3).
+
+    // Shared clamp/widen block — one narrow-range decision per sample s,
+    // zeroing the pass's weight PAIR on rejection exactly as the WGSL does.
+    const narrowRange = (
+      s: TslNode,
+      wA: TslNode,
+      wB: TslNode,
+      tLow: TslNode,
+      tHigh: TslNode,
+      higherDepthBound: TslNode,
+      depthThreshold: TslNode,
+    ): void => {
+      If(s.lessThan(tLow), () => {
+        wA.assign(0);
+        wB.assign(0);
+      }).Else(() => {
+        If(s.greaterThan(tHigh), () => {
+          s.assign(higherDepthBound);
+        }).Else(() => {
+          tLow.assign(min(tLow, s.sub(depthThreshold)));
+          tHigh.assign(max(tHigh, s.add(depthThreshold)));
+        });
+      });
+    };
+
+    const makeFilterMaterial = (
+      srcTexture: THREE.Texture,
+      mode: 'x' | 'y' | '2d',
+    ): THREE.MeshBasicNodeMaterial => {
+      const m = new THREE.MeshBasicNodeMaterial();
+      m.depthTest = false;
+      m.depthWrite = false;
+      m.fog = false;
+      (m as TslNode).fragmentNode = Fn(() => {
+        const load = (c: TslNode): TslNode =>
+          abs((textureLoad(srcTexture, c) as TslNode).r);
+        const coord = ivec2((screenCoordinate as TslNode).xy).toVar('coord');
+        const depth = load(coord).toVar('depth');
+        const result = depth.toVar('result');
+        If(depth.lessThan(BACKGROUND_DEPTH), () => {
+          const filterSize = (min as TslNode)(
+            int(MAX_FILTER_SIZE),
+            int(ceil(this.projectedParticleConstantUniform.div(depth))),
+          ).toVar('filterSize');
+          const sigma = float(filterSize).div(2).toVar('sigma');
+          const sigmaSquareInv = float(1).div(sigma.mul(sigma).mul(2)).toVar('ssi');
+          const depthThreshold = this.spriteRadiusUniform
+            .mul(this.depthThresholdRatioUniform)
+            .toVar('depthThreshold');
+          const higherDepthBound = depth
+            .add(this.spriteRadiusUniform.mul(this.muRatioUniform))
+            .toVar('higherDepthBound');
+          const sum = depth.toVar('sum');
+          const wsum = float(1).toVar('wsum');
+          if (mode === '2d') {
+            // blur2D branch: fixed 2-ring cleanup for separable streaks.
+            const tLow = depth.sub(depthThreshold).toVar('tLow');
+            const tHigh = depth.add(depthThreshold).toVar('tHigh');
+            Loop(
+              { start: int(1), end: int(2), type: 'int', name: 'r', condition: '<=' },
+              ({ r }: TslNode) => {
+                Loop(
+                  { start: int(0), end: r.mul(2), type: 'int', name: 'i', condition: '<' },
+                  ({ i }: TslNode) => {
+                    const ri = r.sub(i).toVar('ri');
+                    const gw = float(r.mul(r))
+                      .negate()
+                      .add(float(ri.mul(ri)))
+                      .mul(sigmaSquareInv)
+                      .exp()
+                      .toVar('gw');
+                    const offA = ivec2(r, ri).toVar('offA');
+                    const offB = ivec2(ri, r).toVar('offB');
+                    const sX = load(coord.sub(offA)).toVar('sX');
+                    const sY = load(coord.add(offA)).toVar('sY');
+                    const sZ = load(coord.sub(offB)).toVar('sZ');
+                    const sW = load(coord.add(offB)).toVar('sW');
+                    const wx = gw.toVar('wx');
+                    const wy = gw.toVar('wy');
+                    const wz = gw.toVar('wz');
+                    const ww = gw.toVar('ww');
+                    narrowRange(sX, wx, wy, tLow, tHigh, higherDepthBound, depthThreshold);
+                    narrowRange(sY, wx, wy, tLow, tHigh, higherDepthBound, depthThreshold);
+                    narrowRange(sZ, wz, ww, tLow, tHigh, higherDepthBound, depthThreshold);
+                    narrowRange(sW, wz, ww, tLow, tHigh, higherDepthBound, depthThreshold);
+                    sum.addAssign(
+                      sX.mul(wx).add(sY.mul(wy)).add(sZ.mul(wz)).add(sW.mul(ww)),
+                    );
+                    wsum.addAssign(wx.add(wy).add(wz).add(ww));
+                  },
+                );
+              },
+            );
+          } else {
+            // Separable 1D branch: both directions per iteration, each with
+            // its own widening threshold state (WGSL L42-80).
+            const tLowX = depth.sub(depthThreshold).toVar('tLowX');
+            const tHighX = depth.add(depthThreshold).toVar('tHighX');
+            const tLowY = depth.sub(depthThreshold).toVar('tLowY');
+            const tHighY = depth.add(depthThreshold).toVar('tHighY');
+            Loop(
+              { start: int(1), end: filterSize, type: 'int', name: 'i', condition: '<=' },
+              ({ i }: TslNode) => {
+                const gw = float(i.mul(i)).negate().mul(sigmaSquareInv).exp().toVar('gw');
+                const off = (mode === 'x' ? ivec2(i, int(0)) : ivec2(int(0), i)).toVar('off');
+                const sX = load(coord.sub(off)).toVar('sX');
+                const sY = load(coord.add(off)).toVar('sY');
+                const wx = gw.toVar('wx');
+                const wy = gw.toVar('wy');
+                narrowRange(sX, wx, wy, tLowX, tHighX, higherDepthBound, depthThreshold);
+                narrowRange(sY, wx, wy, tLowY, tHighY, higherDepthBound, depthThreshold);
+                sum.addAssign(sX.mul(wx).add(sY.mul(wy)));
+                wsum.addAssign(wx.add(wy));
+              },
+            );
+          }
+          result.assign(sum.div(wsum));
+        });
+        return vec4(result, 0, 0, 1);
+      })();
+      return m;
+    };
+
+    this.filterQuadX = new THREE.QuadMesh(makeFilterMaterial(this.depthRT.texture, 'x'));
+    this.filterQuadY = new THREE.QuadMesh(makeFilterMaterial(this.tmpRT.texture, 'y'));
+    this.filterQuad2DA = new THREE.QuadMesh(makeFilterMaterial(this.depthRT.texture, '2d'));
+    this.filterQuad2DB = new THREE.QuadMesh(makeFilterMaterial(this.tmpRT.texture, '2d'));
+
+    // --- Shaded-normals preview composite (task 2) ------------------------
+    // Reconstructs view position from the SMOOTHED depth, builds normals
+    // with the edge-robust fwd/bwd difference select (Splash fluid.wgsl
+    // L88-96 — kept as-is by 02-04's golden composite), shades with a simple
+    // lambert + specular. Reads via textureLoad (no float32-filterable dep);
+    // backgrounds show the basin scene.
     const compositeMaterial = new THREE.MeshBasicNodeMaterial();
     compositeMaterial.depthTest = false;
     compositeMaterial.depthWrite = false;
     compositeMaterial.colorNode = Fn(() => {
-      const coord = ivec2((screenUV as TslNode).mul(this.texSizeUniform));
+      const uv = (screenUV as TslNode).toVar('uv');
+      const coord = ivec2(uv.mul(this.texSizeUniform)).toVar('coord');
       const d = (textureLoad(this.depthRT.texture, coord) as TslNode).r.toVar('d');
       const outColor = vec3(
         (textureLoad(this.sceneRT.texture, coord) as TslNode).rgb,
       ).toVar('outColor');
       If(d.lessThan(BACKGROUND_DEPTH), () => {
-        // Depth-shaded impostors: near bright → far dark across the orbit
-        // range (camera distance 1–3 from the basin center).
-        const shade = clamp(float(3.4).sub(d).div(2.4), 0.05, 1.0);
-        outColor.assign(vec3(shade));
+        // View position from positive linear depth for a standard perspective
+        // projection (fluid.wgsl computeViewPosFromUVDepth, simplified):
+        // x = ndc.x·d/P00, y = ndc.y·d/P11, z = -d; uv is top-left origin.
+        const viewPosAt = (uvN: TslNode, depthN: TslNode): TslNode =>
+          (vec3 as TslNode)(
+            uvN.x.mul(2).sub(1).mul(depthN).mul(this.invP00Uniform),
+            float(1).sub(uvN.y.mul(2)).mul(depthN).mul(this.invP11Uniform),
+            depthN.negate(),
+          );
+        const loadD = (c: TslNode): TslNode =>
+          abs((textureLoad(this.depthRT.texture, c) as TslNode).r);
+        const texel = vec2(1).div(this.texSizeUniform).toVar('texel');
+        const surfacePos = viewPosAt(uv, d).toVar('surfacePos');
+        const du = vec2(texel.x, 0);
+        const dv = vec2(0, texel.y);
+        const ddx = viewPosAt(uv.add(du), loadD(coord.add(ivec2(1, 0))))
+          .sub(surfacePos)
+          .toVar('ddx');
+        const ddy = viewPosAt(uv.add(dv), loadD(coord.add(ivec2(0, 1))))
+          .sub(surfacePos)
+          .toVar('ddy');
+        const ddx2 = surfacePos
+          .sub(viewPosAt(uv.sub(du), loadD(coord.sub(ivec2(1, 0)))))
+          .toVar('ddx2');
+        const ddy2 = surfacePos
+          .sub(viewPosAt(uv.sub(dv), loadD(coord.sub(ivec2(0, 1)))))
+          .toVar('ddy2');
+        // Pick the smaller-|Δz| side — kills silhouette normal streaks.
+        If(abs(ddx.z).greaterThan(abs(ddx2.z)), () => {
+          ddx.assign(ddx2);
+        });
+        If(abs(ddy.z).greaterThan(abs(ddy2.z)), () => {
+          ddy.assign(ddy2);
+        });
+        const normal = normalize(cross(ddx, ddy)).negate().toVar('normal');
+
+        const rayDir = normalize(surfacePos).toVar('rayDir');
+        const lightDir = this.lightDirViewUniform;
+        const diffuse = max(dot(normal, lightDir), 0).toVar('diffuse');
+        const halfVec = normalize((lightDir as TslNode).sub(rayDir)).toVar('halfVec');
+        const specular = pow(max(dot(halfVec, normal), 0), 120).mul(0.45);
+        const base = vec3(0.72, 0.5, 0.12); // golden-oil placeholder tint
+        outColor.assign(
+          clamp(base.mul(diffuse.mul(0.75).add(0.22)).add(vec3(specular)), 0, 1),
+        );
       });
       return vec4(outColor, 1);
     })();
@@ -200,7 +433,21 @@ export class FluidSurface {
     const rh = Math.max(1, Math.round(h * this.ssfScale));
     this.sceneRT.setSize(rw, rh);
     this.depthRT.setSize(rw, rh);
+    this.tmpRT.setSize(rw, rh);
     this.texSizeUniform.value.set(rw, rh);
+  }
+
+  /** Per-frame CPU-side uniform refresh (camera + knobs are live). */
+  private updatePerFrame(camera: THREE.PerspectiveCamera): void {
+    const diameter = 2 * (this.spriteRadiusUniform.value as number);
+    // Splash fluidRender.ts L67 — h is the FILTER target height in pixels.
+    this.projectedParticleConstantUniform.value =
+      (this.blurFilterSize * diameter * 0.05 * (this.depthRT.height / 2)) /
+      Math.tan((camera.fov * Math.PI) / 360);
+    const pe = camera.projectionMatrix.elements;
+    this.invP00Uniform.value = 1 / pe[0];
+    this.invP11Uniform.value = 1 / pe[5];
+    this.lightDirViewUniform.value.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
   }
 
   /** Surface-mode frame: sceneRT → depth sprites → composite to screen.
@@ -211,6 +458,8 @@ export class FluidSurface {
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
   ): void {
+    this.updatePerFrame(camera);
+
     // 1. Basin scene (points hidden by main.ts in surface mode).
     renderer.setRenderTarget(this.sceneRT);
     renderer.render(scene, camera);
@@ -224,7 +473,21 @@ export class FluidSurface {
     renderer.render(this.spriteScene, camera);
     renderer.setClearColor(this.prevClearColor, prevClearAlpha);
 
-    // 3. Composite to screen.
+    // 3. Narrow-range filter (Splash fluidRender.ts L629-651 schedule):
+    // 2 iterations of separable 1D X→Y, then the small 2D pass twice —
+    // the smoothed depth ends up back in depthRT.
+    for (let iter = 0; iter < 2; iter++) {
+      renderer.setRenderTarget(this.tmpRT);
+      this.filterQuadX.render(renderer);
+      renderer.setRenderTarget(this.depthRT);
+      this.filterQuadY.render(renderer);
+    }
+    renderer.setRenderTarget(this.tmpRT);
+    this.filterQuad2DA.render(renderer);
+    renderer.setRenderTarget(this.depthRT);
+    this.filterQuad2DB.render(renderer);
+
+    // 4. Composite to screen.
     renderer.setRenderTarget(null);
     this.compositeQuad.render(renderer);
   }

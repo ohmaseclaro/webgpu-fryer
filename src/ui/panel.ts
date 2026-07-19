@@ -136,6 +136,17 @@ export function createPanel({
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)
     .name('spriteRadius');
+  // Narrow-range filter coupling knobs (research Open Question 2): the
+  // thresholds are expressed in particle radii, so they track spriteRadius.
+  debugFolder
+    .add(surface.fluidSurface.depthThresholdRatioUniform, 'value', 1, 20, 0.5)
+    .name('depthThreshold (xR)');
+  debugFolder
+    .add(surface.fluidSurface.muRatioUniform, 'value', 0, 6, 0.1)
+    .name('mu (xR)');
+  debugFolder
+    .add(surface.fluidSurface, 'blurFilterSize', 1, 30, 1)
+    .name('blurFilterSize');
   const ssf = { scale: surface.fluidSurface.ssfScale };
   debugFolder
     .add(ssf, 'scale', 0.25, 2, 0.05)

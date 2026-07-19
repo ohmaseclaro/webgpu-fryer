@@ -35,6 +35,9 @@ export interface PanelOptions {
   setParticleCount: (n: number) => void;
   /** Velocity-arrow debug view (REND-03); toggled via its `visible` flag. */
   velocityView: THREE.Object3D;
+  /** Grid-temperature slice heatmap (HEAT-05); toggled via its `visible` flag
+   * — a hidden mesh costs ~0, unlike SSF passes, so `visible` is fine here. */
+  tempSliceView: THREE.Object3D;
 }
 
 export interface Panel {
@@ -67,6 +70,7 @@ export function createPanel({
   initialParticleCount,
   setParticleCount,
   velocityView,
+  tempSliceView,
 }: PanelOptions): Panel {
   // UI-03 HUD: FPS, CPU, GPU (render-pass ms) and CPT (compute-pass ms) panels.
   const stats = new Stats({ trackGPU: true, trackCPT: true });
@@ -114,6 +118,7 @@ export function createPanel({
 
   const debugFolder = gui.addFolder('Debug');
   debugFolder.add(velocityView, 'visible').name('Velocity field');
+  debugFolder.add(tempSliceView, 'visible').name('Temperature slice');
   debugFolder.add(cflFactorUniform, 'value', 0.1, 1, 0.05).name('cflFactor');
 
   // HEAT-05: particle heatmap toggle — writes the color-mode uniform, never

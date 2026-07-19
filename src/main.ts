@@ -4,6 +4,7 @@ import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
 import { createParticleView } from './render/particleView';
+import { createTempSliceView } from './render/tempSliceView';
 import { createVelocityView } from './render/velocityView';
 import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
 import { createPanel } from './ui/panel';
@@ -88,6 +89,10 @@ async function main(): Promise<void> {
   const velocityView = createVelocityView(sim);
   scene.add(velocityView);
 
+  // HEAT-05: grid-temperature slice heatmap (default hidden, Debug toggle).
+  const tempSliceView = createTempSliceView(sim);
+  scene.add(tempSliceView);
+
   // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
   const timeControl = new TimeControl();
 
@@ -127,6 +132,7 @@ async function main(): Promise<void> {
     initialParticleCount: sim.numParticles,
     setParticleCount: applyParticleCount,
     velocityView,
+    tempSliceView,
   });
 
   if (import.meta.env.DEV) {
@@ -136,6 +142,20 @@ async function main(): Promise<void> {
       polar: controls.getPolarAngle(),
       maxPolar: controls.maxPolarAngle,
     });
+    // Camera pin for deterministic UAT screenshots (stray real-mouse orbits
+    // otherwise leak into CDP-driven sessions). OrbitControls clamps apply.
+    (window as unknown as Record<string, unknown>).__uatCameraSet = (
+      px: number,
+      py: number,
+      pz: number,
+      tx: number,
+      ty: number,
+      tz: number,
+    ) => {
+      camera.position.set(px, py, pz);
+      controls.target.set(tx, ty, tz);
+      controls.update();
+    };
     (window as unknown as Record<string, unknown>).__uatTime = () => ({
       paused: timeControl.paused,
       timeScale: timeControl.timeScale,

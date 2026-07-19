@@ -2,6 +2,7 @@ import GUI from 'lil-gui';
 import Stats from 'stats-gl';
 import type * as THREE from 'three/webgpu';
 import type { TimeControl } from '../controls/timeControl';
+import type { FluidSurface } from '../render/fluidSurface';
 import { MAX_PARTICLES, MIN_PARTICLES } from '../sim/mlsMpmSimulator';
 
 export interface PanelOptions {
@@ -27,6 +28,12 @@ export interface PanelOptions {
   };
   /** Particle color mode: 0 = velocity ramp, 1 = temperature ramp (HEAT-05). */
   particleColorModeUniform: { value: number };
+  /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
+  surface: {
+    initialMode: 'surface' | 'particles';
+    setMode: (m: 'surface' | 'particles') => void;
+    fluidSurface: FluidSurface;
+  };
   /** Device has 'timestamp-query': sim ms comes from GPU timestamps; otherwise
    * the frame loop feeds CPU timing and the readout is labeled honestly. */
   hasTimestampQuery: boolean;
@@ -66,6 +73,7 @@ export function createPanel({
   heaterTempUniform,
   thermal,
   particleColorModeUniform,
+  surface,
   hasTimestampQuery,
   initialParticleCount,
   setParticleCount,
@@ -117,6 +125,23 @@ export function createPanel({
     .disable();
 
   const debugFolder = gui.addFolder('Debug');
+
+  // REND-02: live surface/particle toggle. Drives the main.ts frame-loop
+  // branch — in particle mode the SSF passes are skipped entirely.
+  const renderMode = { mode: surface.initialMode };
+  debugFolder
+    .add(renderMode, 'mode', ['surface', 'particles'])
+    .name('Render mode')
+    .onChange((m: 'surface' | 'particles') => surface.setMode(m));
+  debugFolder
+    .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)
+    .name('spriteRadius');
+  const ssf = { scale: surface.fluidSurface.ssfScale };
+  debugFolder
+    .add(ssf, 'scale', 0.25, 2, 0.05)
+    .name('ssfScale')
+    .onChange((s: number) => surface.fluidSurface.setScale(s));
+
   debugFolder.add(velocityView, 'visible').name('Velocity field');
   debugFolder.add(tempSliceView, 'visible').name('Temperature slice');
   debugFolder.add(cflFactorUniform, 'value', 0.1, 1, 0.05).name('cflFactor');

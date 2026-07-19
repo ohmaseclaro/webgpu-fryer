@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
+import { FluidSurface } from './render/fluidSurface';
 import { createParticleView } from './render/particleView';
 import { createTempSliceView } from './render/tempSliceView';
 import { createVelocityView } from './render/velocityView';
@@ -93,6 +94,20 @@ async function main(): Promise<void> {
   const tempSliceView = createTempSliceView(sim);
   scene.add(tempSliceView);
 
+  // REND-01/REND-02: screen-space fluid surface. The mode toggle is a
+  // frame-loop BRANCH (research Pattern 6): particle mode renders the scene
+  // straight to screen and encodes ZERO SSF passes.
+  const fluidSurface = new FluidSurface(sim);
+  fluidSurface.resize(window.innerWidth, window.innerHeight);
+  type RenderMode = 'surface' | 'particles';
+  const renderMode = { mode: 'surface' as RenderMode };
+  const setRenderMode = (m: RenderMode): void => {
+    renderMode.mode = m;
+    // In surface mode the raw points never render; SSF owns the fluid look.
+    particleView.points.visible = m === 'particles';
+  };
+  setRenderMode(renderMode.mode);
+
   // SIM-03: fixed-timestep controller — hitches become brief slow-motion.
   const timeControl = new TimeControl();
 
@@ -106,6 +121,7 @@ async function main(): Promise<void> {
     sim.setParticleCount(n);
     (particleView.points.geometry as THREE.InstancedBufferGeometry).instanceCount =
       sim.numParticles;
+    fluidSurface.setParticleCount(sim.numParticles);
     void timeControl.reset(renderer, sim.initKernel);
   };
 
@@ -128,6 +144,11 @@ async function main(): Promise<void> {
       muMax: sim.muMaxUniform,
     },
     particleColorModeUniform: particleView.colorModeUniform,
+    surface: {
+      initialMode: renderMode.mode,
+      setMode: setRenderMode,
+      fluidSurface,
+    },
     hasTimestampQuery,
     initialParticleCount: sim.numParticles,
     setParticleCount: applyParticleCount,
@@ -163,8 +184,13 @@ async function main(): Promise<void> {
     (window as unknown as Record<string, unknown>).__uatDiag = () => ({
       ...panel.diagnostics,
     });
+    (window as unknown as Record<string, unknown>).__uatRenderMode = (m: RenderMode) => {
+      setRenderMode(m);
+      return renderMode.mode;
+    };
     (window as unknown as Record<string, unknown>).__uatHud = () => ({
       simMs: panel.readouts.simMs,
+      renderMs: lastRenderMs,
       particles: panel.readouts.particles,
       hasTimestampQuery,
       restDensity: sim.restDensityUniform.value,
@@ -176,6 +202,8 @@ async function main(): Promise<void> {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    // Pitfall 7: every SSF render target resizes through this one entry point.
+    fluidSurface.resize(window.innerWidth, window.innerHeight);
   });
 
   // SIM-03 diagnostics (research Pattern 7): every ~30 frames (with a ~0.45s
@@ -186,6 +214,9 @@ async function main(): Promise<void> {
   let diagFrame = 0;
   let diagLastSample = 0;
   let diagInFlight = false;
+  // GPU render-pass ms (REND-02 evidence: particle mode must match the
+  // Phase 1 baseline — SSF passes truly skipped, not hidden).
+  let lastRenderMs = 0;
   const sampleDiagnostics = (): void => {
     renderer.compute(sim.diagClearKernel);
     renderer.compute(sim.diagReduceKernel);
@@ -224,7 +255,13 @@ async function main(): Promise<void> {
       diagLastSample = performance.now();
       sampleDiagnostics();
     }
-    renderer.render(scene, camera);
+    // REND-02 frame-loop branch: particle mode = plain scene render, zero
+    // SSF pass cost; surface mode = sceneRT → depth sprites → composite.
+    if (renderMode.mode === 'surface') {
+      fluidSurface.render(renderer, scene, camera);
+    } else {
+      renderer.render(scene, camera);
+    }
     panel.stats.update();
     // UI-03 sim-ms readout: drain the compute query pool and surface the GPU
     // compute-pass time (research-verified r185 API).
@@ -232,7 +269,9 @@ async function main(): Promise<void> {
       void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE).then(() => {
         panel.readouts.simMs = renderer.info.compute.timestamp;
       });
-      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER);
+      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then(() => {
+        lastRenderMs = renderer.info.render.timestamp;
+      });
     }
   });
 }

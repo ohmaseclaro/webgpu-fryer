@@ -141,15 +141,23 @@ export class MlsMpmSimulator {
   // 01-04 i32 overflow). The °C mapping lives only at the GUI boundary.
   /** Heater target, normalized: GUI writes (°C − 20) / 180. */
   readonly heaterTempUniform = uniform(0);
-  /** Boussinesq lift, grid-units/s² per unit T (research Pitfall 4: 10–50 vs |g| = 96). */
-  readonly buoyancyUniform = uniform(30);
-  /** Heater-floor relaxation rate, /s (starting value; tuned in plan 02-02). */
-  readonly kHeatUniform = uniform(3);
+  // Tuned in plan 02-02 (empirical convection pass, criteria a–f): buoyancy
+  // 40 + strong symmetric BCs (kHeat 6 / kCool 6) + low diffusion (alpha 1)
+  // give sustained Rayleigh–Bénard cells at dial 200 °C — meanT plateaus
+  // ~0.87 (gradient maintained, not uniform-hot), plume speeds cruise 6–11
+  // grid-units/s (< half the CFL cap 24). Weaker cooling or higher alpha
+  // washes the cells out (bulk goes near-isothermal); buoyancy ≥ 60 with
+  // weak BCs over-mixes (plan 02-02 iteration log).
+  /** Boussinesq lift, grid-units/s² per unit T (research Pitfall 4: keep plumes ≤ ~12/s). */
+  readonly buoyancyUniform = uniform(40);
+  /** Heater-floor relaxation rate, /s. */
+  readonly kHeatUniform = uniform(6);
   /** Free-surface cooling rate, /s — NOT optional: heater-only BCs asymptote
    * to a uniform-hot basin and convection dies (research Pitfall 5). */
-  readonly kCoolUniform = uniform(2);
-  /** Grid heat diffusion. Stability bound alpha·dt ≤ 1/6 → alpha ≤ 10 at dt = 1/60. */
-  readonly alphaUniform = uniform(2);
+  readonly kCoolUniform = uniform(6);
+  /** Grid heat diffusion. Stability bound alpha·dt ≤ 1/6 → alpha ≤ 10 at dt = 1/60.
+   * Kept low: diffusion smears the thermal boundary layers the cells feed on. */
+  readonly alphaUniform = uniform(1);
   /** PIC blend for the FLIP temperature gather (research Pitfall 9). */
   readonly tempPicBlendUniform = uniform(0.05);
   /** mu(T) = min(muHot · ratio^(1−T), muMax) — the Phase-1-prepared p2g2 hook. */

@@ -1,11 +1,16 @@
 ---
-gsd_state_version: '1.0'
-status: planning
+gsd_state_version: 1.0
+milestone: v1.0
+milestone_name: milestone
+status: executing
+stopped_at: Roadmap + state created; ready for `/gsd-plan-phase 1`
+last_updated: "2026-07-19T19:49:49.323Z"
+last_activity: 2026-07-19
 progress:
   total_phases: 4
   completed_phases: 0
-  total_plans: 0
-  completed_plans: 0
+  total_plans: 4
+  completed_plans: 1
   percent: 0
 ---
 
@@ -16,20 +21,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-19)
 
 **Core value:** The oil's behavior emerges naturally from real physical simulation — heating, convection, bubbling, splashing, buoyancy, and wave propagation are all simulated, never canned.
-**Current focus:** Phase 1 — Fluid Foundation
+**Current focus:** Phase 1 — fluid-foundation
 
 ## Current Position
 
-Phase: 1 of 4 (Fluid Foundation)
-Plan: 0 of TBD in current phase
-Status: Ready to plan
-Last activity: 2026-07-19 — Roadmap created (4 phases, 26/26 v1 requirements mapped)
+Phase: 1 (fluid-foundation) — EXECUTING
+Plan: 2 of 4
+Status: Ready to execute
+Last activity: 2026-07-19
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [███░░░░░░░] 25%
 
 ## Performance Metrics
 
 **Velocity:**
+
 - Total plans completed: 0
 - Average duration: -
 - Total execution time: 0 hours
@@ -41,10 +47,12 @@ Progress: [░░░░░░░░░░] 0%
 | - | - | - | - |
 
 **Recent Trend:**
+
 - Last 5 plans: -
 - Trend: -
 
 *Updated after each plan completion*
+| Phase 01 P01 | 23 min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -57,6 +65,8 @@ Recent decisions affecting current work:
 - Roadmap: GPU-resident 6-DOF integrator as default coupling path; Rapier only if Phase 3 trigger fires (see research/SUMMARY.md Reconciled Tensions)
 - Roadmap: bubbles are secondary particles, never a second fluid phase (locked)
 - Roadmap: Phase 1's measured particle budget on the target Mac gates all later phase scopes
+- [Phase 01-01]: TypeScript pinned 5.9.3 — TS 7.0.2 native compiler hangs (>6 min, 5 GB RSS) on deep TSL generic chains; fallback pre-authorized by research
+- [Phase 01-01]: Wall band unified on fluid cells [2,62] — Grid BCs, particle clamp, rounded-box force, and basin mesh must share the 2/64 and 62/64 planes (research Pitfall 7)
 
 ### Pending Todos
 
@@ -78,6 +88,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19
+Last session: 2026-07-19T19:49:39.603Z
 Stopped at: Roadmap + state created; ready for `/gsd-plan-phase 1`
 Resume file: None

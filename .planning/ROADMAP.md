@@ -33,7 +33,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Plans**: 4 plans
 
 Plans:
-- [ ] 01-01-PLAN.md — Walking Skeleton: Vite+TS scaffold, WebGPU gate, basin + bounded camera, MLS-MPM sim + points view animating
+- [x] 01-01-PLAN.md — Walking Skeleton: Vite+TS scaffold, WebGPU gate, basin + bounded camera, MLS-MPM sim + points view animating
 - [ ] 01-02-PLAN.md — Fixed-timestep controller + CFL clamp; pause/resume/reset/slow-mo/single-step via lil-gui
 - [ ] 01-03-PLAN.md — stats-gl HUD + sim-ms timestamps, runtime particle count (restDensity∝count), velocity-arrow debug view, diag readback
 - [ ] 01-04-PLAN.md — Budget sweep (count-vs-ms curve), 10-min soak + hitch battery, Safari smoke — recorded in BUDGET.md
@@ -85,7 +85,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Fluid Foundation | 0/4 | Not started | - |
+| 1. Fluid Foundation | 1/4 | In Progress|  |
 | 2. Oil Surface & Thermal | 0/TBD | Not started | - |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

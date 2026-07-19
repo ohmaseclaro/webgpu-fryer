@@ -7,12 +7,12 @@
 
 ### Simulation Core
 
-- [ ] **SIM-01**: User sees a real-time 3D rectangular fryer basin filled with oil, running at ~60fps on the target Apple Silicon Mac
-- [ ] **SIM-02**: Oil is a GPU particle fluid (MLS-MPM-class) computed on WebGPU at the empirically measured particle budget
+- [x] **SIM-01**: User sees a real-time 3D rectangular fryer basin filled with oil, running at ~60fps on the target Apple Silicon Mac
+- [x] **SIM-02**: Oil is a GPU particle fluid (MLS-MPM-class) computed on WebGPU at the empirically measured particle budget
 - [ ] **SIM-03**: Oil at rest stays at rest — no visible volume drift, energy injection, or particle explosion over a 10-minute soak
 - [ ] **SIM-04**: User can pause, resume, and reset to clean oil without reloading the page
 - [ ] **SIM-05**: User can slow time (slow-motion) and single-step the simulation while paused
-- [ ] **SIM-06**: User without WebGPU sees a clear "requires WebGPU" message instead of a blank canvas
+- [x] **SIM-06**: User without WebGPU sees a clear "requires WebGPU" message instead of a blank canvas
 
 ### Thermal
 
@@ -45,7 +45,7 @@
 
 ### Shell & UI
 
-- [ ] **UI-01**: User can orbit and zoom the camera, constrained to sensible bounds (no clipping under the floor or into the basin)
+- [x] **UI-01**: User can orbit and zoom the camera, constrained to sensible bounds (no clipping under the floor or into the basin)
 - [ ] **UI-02**: User has a two-tier parameter panel: physical controls (temperature, objects, time scale) up front; solver internals in a collapsed debug section
 - [ ] **UI-03**: User sees FPS, particle count, and sim-step timing stats
 
@@ -82,14 +82,14 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SIM-01 | Phase 1 | Pending |
-| SIM-02 | Phase 1 | Pending |
+| SIM-01 | Phase 1 | Complete |
+| SIM-02 | Phase 1 | Complete |
 | SIM-03 | Phase 1 | Pending |
 | SIM-04 | Phase 1 | Pending |
 | SIM-05 | Phase 1 | Pending |
-| SIM-06 | Phase 1 | Pending |
+| SIM-06 | Phase 1 | Complete |
 | REND-03 | Phase 1 | Pending |
-| UI-01 | Phase 1 | Pending |
+| UI-01 | Phase 1 | Complete |
 | UI-03 | Phase 1 | Pending |
 | HEAT-01 | Phase 2 | Pending |
 | HEAT-02 | Phase 2 | Pending |

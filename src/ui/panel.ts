@@ -67,6 +67,17 @@ export interface PanelOptions {
     /** Coupling-density floor for light bodies (0 = pure mass-weighted). */
     couplingDensityFloor: { value: number };
   };
+  /** Bubble tunables (plan 04-01) — Debug folder only. Per D-01 there is NO
+   * user-facing bubbling dial; bubbling is an output of temperature + object
+   * moisture. */
+  bubbles: {
+    emissionRate: { value: number };
+    tBoil: { value: number };
+    bubbleRadius: { value: number };
+    bubbleLife: { value: number };
+    riseSpeed: { value: number };
+    moisturePerBubble: { value: number };
+  };
   /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
   surface: {
     initialMode: 'surface' | 'particles';
@@ -102,6 +113,8 @@ export interface Panel {
     maxBodyV: number;
     /** Slot-0 submergedMass/bodyMass (Archimedes settle check). */
     subRatio: number;
+    /** Live bubbles with life > 0 (BUBL-03 evidence). */
+    bubbleCount: number;
   };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
@@ -126,6 +139,7 @@ export function createPanel({
   throwSelection,
   throwFeel,
   rigid,
+  bubbles,
   surface,
   hasTimestampQuery,
   initialParticleCount,
@@ -294,6 +308,19 @@ export function createPanel({
   debugFolder.add(thermal.viscosityColdRatio, 'value', 1, 40, 1).name('viscosityColdRatio');
   debugFolder.add(thermal.muMax, 'value', 0, 2, 0.05).name('muMax');
 
+  // Bubbles (plan 04-01) — Debug only. No user-facing bubbling dial (D-01).
+  // riseSpeed max 24 = tunneling bound (Pitfall 3): above that a bubble
+  // moves >0.4 cell/step and can skip the free-surface pop band.
+  const bubblesFolder = debugFolder.addFolder('Bubbles');
+  bubblesFolder.add(bubbles.emissionRate, 'value', 0, 5, 0.05).name('emissionRate');
+  bubblesFolder.add(bubbles.tBoil, 'value', 0, 1, 0.001).name('tBoil');
+  bubblesFolder.add(bubbles.bubbleRadius, 'value', 0.001, 0.03, 0.0005).name('bubbleRadius');
+  bubblesFolder.add(bubbles.bubbleLife, 'value', 0.5, 5, 0.1).name('bubbleLife');
+  bubblesFolder.add(bubbles.riseSpeed, 'value', 0, 24, 0.5).name('riseSpeed');
+  bubblesFolder
+    .add(bubbles.moisturePerBubble, 'value', 0.0001, 0.01, 0.0001)
+    .name('moisturePerBubble');
+
   // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
   const diagnostics = {
     maxV: 0,
@@ -302,6 +329,7 @@ export function createPanel({
     meanT: 0,
     maxBodyV: 0,
     subRatio: 0,
+    bubbleCount: 0,
   };
   debugFolder.add(diagnostics, 'maxV').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'nanCount').listen().disable();
@@ -309,6 +337,7 @@ export function createPanel({
   debugFolder.add(diagnostics, 'meanT').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'maxBodyV').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'subRatio').decimals(4).listen().disable();
+  debugFolder.add(diagnostics, 'bubbleCount').listen().disable();
   debugFolder.close();
 
   const dispose = (): void => {

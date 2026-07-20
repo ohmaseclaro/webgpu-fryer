@@ -10,6 +10,7 @@ import {
 } from './controls/throwControl';
 import { createBasin } from './render/basin';
 import { createBodyView } from './render/bodyView';
+import { createBubbleView } from './render/bubbleView';
 import { FluidSurface } from './render/fluidSurface';
 import { createParticleView } from './render/particleView';
 import { createTempSliceView } from './render/tempSliceView';
@@ -223,6 +224,18 @@ async function boot(): Promise<Session> {
   const bodyView = createBodyView(sim);
   scene.add(bodyView);
 
+  // Plan 04-01: vapor bubbles — MAIN scene so fluidSurface.render draws them
+  // into sceneRT and the composite refracts + Beer-Lambert-absorbs them for
+  // free (zero SSF changes). Also means dispose's scene.traverse frees the
+  // geometry/material with no new dispose code (Pattern 9).
+  const bubbleView = createBubbleView(sim);
+  scene.add(bubbleView);
+  bubbleView.visible = false; // revealed by grace timer when emission is possible
+  // Grace timer for zero-cost idle (Pattern 6): no GPU readback. When
+  // emission is possible, keep advecting for at least one max bubble life
+  // so in-flight bubbles finish rising/popping.
+  let bubblesLiveUntil = 0;
+
   // REND-03: velocity-arrow debug view (default hidden, Debug folder toggle).
   const velocityView = createVelocityView(sim);
   scene.add(velocityView);
@@ -263,14 +276,17 @@ async function boot(): Promise<Session> {
   // Pitfall 6: Safari may lack timestamp-query — honest CPU-timing fallback.
   const hasTimestampQuery = renderer.hasFeature('timestamp-query');
 
-  // Reset = fluid respawn + body clear (plan 03-01): compose the extra
-  // clearBodies dispatch AROUND TimeControl.reset — its signature (one
-  // ComputeNode) stays untouched. BOTH reset call sites (panel Reset button
-  // and the particle-count respawn below) go through this, so stale bodies
-  // never survive into fresh oil (research Pitfall 5).
+  // Reset = fluid respawn + body clear + bubble clear (plan 03-01 / 04-01):
+  // compose the extra dispatches AROUND TimeControl.reset — its signature
+  // (one ComputeNode) stays untouched. BOTH reset call sites (panel Reset
+  // button and the particle-count respawn below) go through this, so stale
+  // bodies/bubbles never survive into fresh oil (research Pitfall 5).
   const resetAll = async (): Promise<void> => {
     await timeControl.reset(renderer, sim.initKernel);
     await sim.clearBodies(renderer);
+    await sim.clearBubbles(renderer);
+    bubblesLiveUntil = 0;
+    bubbleView.visible = false;
   };
 
   // SIM-02 machinery: apply a runtime count to sim + view, then respawn so the
@@ -399,6 +415,14 @@ async function boot(): Promise<Session> {
       oilSurfaceY: sim.oilSurfaceYUniform,
       pushStiffness: sim.pushStiffnessUniform,
       couplingDensityFloor: sim.couplingDensityFloorUniform,
+    },
+    bubbles: {
+      emissionRate: sim.emissionRateUniform,
+      tBoil: sim.tBoilUniform,
+      bubbleRadius: sim.bubbleRadiusUniform,
+      bubbleLife: sim.bubbleLifeUniform,
+      riseSpeed: sim.bubbleRiseUniform,
+      moisturePerBubble: sim.moisturePerBubbleUniform,
     },
     surface: {
       initialMode: renderMode.mode,
@@ -553,6 +577,7 @@ async function boot(): Promise<Session> {
       radius?: number;
       relDensity?: number;
       temperature?: number;
+      moisture?: number;
     }) => {
       const o = opts ?? {};
       sim.spawnBody(renderer, {
@@ -561,12 +586,14 @@ async function boot(): Promise<Session> {
         shapeParams: new THREE.Vector4((o.radius ?? 3) / GRID_SIZE, 0, 0, 0),
         relDensity: o.relDensity ?? 1,
         temperature: o.temperature ?? 0,
+        moisture: o.moisture ?? 0,
       });
       return sim.activeBodyCount;
     };
     // Body-state readback (dev-only UAT evidence; production rendering reads
     // the buffer via positionNode with zero readback). WGSL struct layout:
-    // 112 bytes/slot — position@0, quaternion@16, velocity@32, active@104.
+    // 112 bytes/slot — position@0 … alive@104, moisture@108 (appended last
+    // into existing padding — offsets 0..104 unchanged).
     (window as unknown as Record<string, unknown>).__uatBodyState = async (slot = 0) => {
       const buffer = await renderer.getArrayBufferAsync(
         sim.bodyBuffer.value as THREE.StorageBufferAttribute,
@@ -579,6 +606,7 @@ async function boot(): Promise<Session> {
         quaternion: [f[base + 4], f[base + 5], f[base + 6], f[base + 7]],
         velocity: [f[base + 8], f[base + 9], f[base + 10]],
         active: iv[base + 26],
+        moisture: f[base + 27],
       };
     };
   }
@@ -608,8 +636,9 @@ async function boot(): Promise<Session> {
         panel.diagnostics.meanT = d.meanT;
         panel.diagnostics.maxBodyV = d.maxBodyV;
         panel.diagnostics.subRatio = d.subRatio;
+        panel.diagnostics.bubbleCount = d.bubbleCount;
         console.log(
-          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)} maxBodyV=${d.maxBodyV.toFixed(4)} subRatio=${d.subRatio.toFixed(4)}`,
+          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)} maxBodyV=${d.maxBodyV.toFixed(4)} subRatio=${d.subRatio.toFixed(4)} bubbleCount=${d.bubbleCount}`,
         );
       })
       .finally(() => {
@@ -619,15 +648,29 @@ async function boot(): Promise<Session> {
 
   // One granted fixed step: the full chain via sim.step (clearGrid → p2g1 →
   // solidScatter → p2g2 → updateGrid → thermal → solidGather → g2p), then
-  // rigidIntegrate last. Rigid bodies integrate inside granted fixed steps
-  // only — pause/slow-mo/single-step apply to bodies for free. Zero-cost
-  // idle path (research Pitfall 6): with activeBodyCount === 0 no coupling/
-  // rigid kernel is dispatched AT ALL (CPU branches), so zero-body sim-ms
-  // stays exactly at the Phase 2 baseline. main.ts stays the sole caller of
-  // sim.step/stepBodies (research responsibility map).
+  // rigidIntegrate last, then grace-timer-gated bubbleAdvect (plan 04-01).
+  // Rigid bodies integrate inside granted fixed steps only — pause/slow-mo/
+  // single-step apply to bodies for free. Zero-cost idle path (research
+  // Pitfall 6 / Pattern 6): with activeBodyCount === 0 no coupling/rigid
+  // kernel is dispatched AT ALL (CPU branches); bubbleAdvect is skipped
+  // entirely when the grace timer has expired — measured Phase 3 idle
+  // baseline must not regress.
   const simStep = (dt: number): void => {
     sim.step(renderer, dt);
     if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
+
+    // Pattern 6: emission possible ⇒ refresh grace window; dispatch advect
+    // only while bubbles could still be alive. No readback. Plan 04-02 adds
+    // `|| sim.microBubbleRateUniform.value > 0` to emissionPossible.
+    const now = performance.now();
+    const emissionPossible =
+      sim.activeBodyCount > 0 || sim.microBubbleRateUniform.value > 0;
+    if (emissionPossible) {
+      bubblesLiveUntil = now + (sim.bubbleLifeUniform.value as number) * 1000;
+    }
+    const bubblesLive = now < bubblesLiveUntil;
+    bubbleView.visible = bubblesLive;
+    if (bubblesLive) renderer.compute(sim.bubbleAdvectKernel);
   };
 
   // D5: contain frame throws; escalate after FRAME_ERROR_ESCALATE_AFTER consecutive.

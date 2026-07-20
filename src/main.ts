@@ -33,6 +33,14 @@ const FRAME_ERROR_LOG_INTERVAL_MS = 2000;
  * then capped. Retries forever — never give up. */
 const RECOVERY_BACKOFF_START_MS = 250;
 const RECOVERY_BACKOFF_CAP_MS = 8000;
+/** D9 (watchdog): layout poll independent of the rendering lifecycle.
+ * 500ms is low enough to self-heal within ~1s of a missed RO/resize, and
+ * matches the ~1/sec clamp browsers already apply to backgrounded timers —
+ * no benefit to polling faster in the throttled panes this exists for. */
+const VIEWPORT_WATCHDOG_MS = 500;
+/** D9 (watchdog): consecutive dirty ticks with no frame consuming pendingResize
+ * before the watchdog applies the viewport itself (rAF fully suspended). */
+const VIEWPORT_WATCHDOG_FORCE_AFTER = 3;
 
 function showOverlay(title: string, detail?: HTMLElement | string): void {
   const overlay = document.createElement('div');
@@ -372,6 +380,42 @@ async function boot(): Promise<Session> {
   resizeObserver.observe(document.body);
   window.addEventListener('resize', markResizeDirty);
 
+  // D9 (watchdog): ResizeObserver / window.resize are delivered by the
+  // browser rendering lifecycle, which throttled/occluded/background panes
+  // can suspend — leaving appliedW/H stale while body.client* is already
+  // correct. setInterval keeps firing (clamped ~1/s in background) and only
+  // sets the dirty flag; apply still goes through the coalesced frame path
+  // unless rAF itself is also dead (see unservicedTicks force path below).
+  let frameInFlight = false;
+  let unservicedDirtyTicks = 0;
+  const viewportWatchdog = window.setInterval(() => {
+    const vp = readViewport(document.body);
+    const sizeMismatch = vp.w !== appliedW || vp.h !== appliedH;
+    const needsResume = !renderable && vp.valid;
+    if (sizeMismatch || needsResume) {
+      markResizeDirty();
+    }
+
+    if (!pendingResize) {
+      unservicedDirtyTicks = 0;
+      return;
+    }
+
+    // Frame path normally clears pendingResize; if it stays set across ticks,
+    // rAF is suspended and nothing will ever consume the flag.
+    unservicedDirtyTicks++;
+    if (
+      unservicedDirtyTicks >= VIEWPORT_WATCHDOG_FORCE_AFTER &&
+      !frameInFlight
+    ) {
+      // Safe: no frame is executing concurrently, so mid-frame realloc is
+      // impossible. Clear the flag so a later resumed frame does not double-apply.
+      pendingResize = false;
+      unservicedDirtyTicks = 0;
+      applyViewport();
+    }
+  }, VIEWPORT_WATCHDOG_MS);
+
   if (import.meta.env.DEV) {
     // Numeric camera-bounds probe for live UAT (dev server only).
     (window as unknown as Record<string, unknown>).__uatCamera = () => ({
@@ -512,9 +556,12 @@ async function boot(): Promise<Session> {
   let lastFrameErrorLog = 0;
 
   const frame = (): void => {
+    // D9 (watchdog): gate last-resort applyViewport so it never races a live frame.
+    frameInFlight = true;
     try {
       if (pendingResize) {
         pendingResize = false;
+        unservicedDirtyTicks = 0;
         applyViewport();
       }
 
@@ -570,6 +617,8 @@ async function boot(): Promise<Session> {
       if (consecutiveFrameErrors >= FRAME_ERROR_ESCALATE_AFTER) {
         signalFatal('consecutive-frame-errors');
       }
+    } finally {
+      frameInFlight = false;
     }
   };
   renderer.setAnimationLoop(frame);
@@ -595,6 +644,7 @@ async function boot(): Promise<Session> {
     if (disposed) return;
     disposed = true;
     renderer.setAnimationLoop(null);
+    window.clearInterval(viewportWatchdog);
     resizeObserver.disconnect();
     window.removeEventListener('resize', markResizeDirty);
     if (device) {

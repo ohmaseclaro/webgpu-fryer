@@ -294,8 +294,13 @@ export class MlsMpmSimulator {
   readonly submergedThresholdUniform = uniform(1.2);
   /** g2p particle-vs-body pushout stiffness, /s per unit penetration (plan
    * 03-02 Task 3): velocity correction along the SDF gradient — the exact
-   * clampToRoundedBox predictive pattern, never a position teleport. */
-  readonly pushStiffnessUniform = uniform(20);
+   * clampToRoundedBox predictive pattern, never a position teleport. The
+   * correction acts through the NEXT substep's scattered momentum (g2p
+   * re-gathers velocity every step), which the body's node mass dilutes —
+   * measured: 20 plateaus at ~235 interior particles for a resting ρ3
+   * sinker; 40 holds deep-interior at ZERO with ~30 residents in the
+   * outermost 1-cell B-spline blur skin (steady, invisible). */
+  readonly pushStiffnessUniform = uniform(40);
   /** Coupling-density floor (research stiffening fallback, continuous form).
    * Light bodies EXCHANGE with the grid at max(relDensity, floor)·restDensity
    * while gravity/inertia use the true mass. Pure mass-weighted mixing

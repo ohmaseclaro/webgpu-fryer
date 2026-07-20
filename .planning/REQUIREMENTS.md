@@ -26,16 +26,16 @@
 
 - [ ] **OBJ-01**: User can aim and throw objects by dragging (modifier key), controlling entry velocity and angle; plain drag orbits the camera
 - [ ] **OBJ-02**: User sees a trajectory preview arc while aiming a throw
-- [ ] **OBJ-03**: User can pick from a preset object library with tuned mass, density, size, shape, moisture, and initial temperature — including at least one floater, one dense sinker, and one moist/frozen eruptor
-- [ ] **OBJ-04**: User can build a custom object from parametric primitives (shape, size, density, moisture, temperature)
+- [x] **OBJ-03**: User can pick from a preset object library with tuned mass, density, size, shape, moisture, and initial temperature — including at least one floater, one dense sinker, and one moist/frozen eruptor
+- [x] **OBJ-04**: User can build a custom object from parametric primitives (shape, size, density, moisture, temperature)
 - [x] **OBJ-05**: Object entry produces splash and waves that scale with entry velocity, angle, and mass (two-way coupling)
 - [x] **OBJ-06**: Objects float or sink according to density and interact continuously with the oil while immersed (bobbing, displacement, drag)
 
 ### Bubbling
 
-- [ ] **BUBL-01**: Clean hot oil shows convection shimmer and faint micro-bubbles only — no stylized rolling boil
-- [ ] **BUBL-02**: Moist objects erupt vapor bubbles at a rate driven by their moisture reserve and local oil temperature
-- [ ] **BUBL-03**: Bubbling from an object fades as its moisture depletes
+- [x] **BUBL-01**: Clean hot oil shows convection shimmer and faint micro-bubbles only — no stylized rolling boil
+- [x] **BUBL-02**: Moist objects erupt vapor bubbles at a rate driven by their moisture reserve and local oil temperature
+- [x] **BUBL-03**: Bubbling from an object fades as its moisture depletes
 
 ### Rendering
 
@@ -46,7 +46,7 @@
 ### Shell & UI
 
 - [x] **UI-01**: User can orbit and zoom the camera, constrained to sensible bounds (no clipping under the floor or into the basin)
-- [ ] **UI-02**: User has a two-tier parameter panel: physical controls (temperature, objects, time scale) up front; solver internals in a collapsed debug section
+- [x] **UI-02**: User has a two-tier parameter panel: physical controls (temperature, objects, time scale) up front; solver internals in a collapsed debug section
 - [x] **UI-03**: User sees FPS, particle count, and sim-step timing stats
 
 ## v2 Requirements
@@ -102,12 +102,12 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBJ-05 | Phase 3 | Complete |
 | OBJ-06 | Phase 3 | Complete |
 | HEAT-04 | Phase 3 | Complete |
-| BUBL-01 | Phase 4 | Pending |
-| BUBL-02 | Phase 4 | Pending |
-| BUBL-03 | Phase 4 | Pending |
-| OBJ-03 | Phase 4 | Pending |
-| OBJ-04 | Phase 4 | Pending |
-| UI-02 | Phase 4 | Pending |
+| BUBL-01 | Phase 4 | Complete |
+| BUBL-02 | Phase 4 | Complete |
+| BUBL-03 | Phase 4 | Complete |
+| OBJ-03 | Phase 4 | Complete |
+| OBJ-04 | Phase 4 | Complete |
+| UI-02 | Phase 4 | Complete |
 
 **Coverage:**
 - v1 requirements: 26 total

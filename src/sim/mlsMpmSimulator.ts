@@ -382,9 +382,13 @@ export class MlsMpmSimulator {
    * thread and would emit from the same lattice points forever. */
   readonly frameSeedUniform = uniform(0, 'int');
   /** Micro-bubble nucleation rate, bubbles/second/thread (plan 04-02).
-   * Conservative default (~20/s when gates pass → well under MICRO_POOL).
+   * Default 0.1: plan 04-04 live sweep on clean 200 °C oil found a steady-state
+   * cliff — rates <=0.05 settle to bubbleCount 0 (no shimmer at all), 0.1 ->
+   * ~90-110 (the user-accepted faint shimmer, well under the 256 MICRO_POOL
+   * cap), 0.2 -> saturated ~255. The previous 0.02 default shipped ZERO
+   * clean-oil micro-bubbles, failing BUBL-01; 0.1 reproduces the accepted look.
    * Set to 0 for a genuine zero-cost CPU skip (Pitfall 7). Debug only. */
-  readonly microBubbleRateUniform = uniform(0.02);
+  readonly microBubbleRateUniform = uniform(0.1);
   /** Micro nucleation temperature gate, normalized T. Default = tBoil
    * (0.444 ≡ 100 °C) so cold oil produces no shimmer. Debug only. */
   readonly microTempThresholdUniform = uniform(0.444);

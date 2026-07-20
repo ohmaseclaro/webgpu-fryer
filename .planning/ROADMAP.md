@@ -92,6 +92,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
-| 2. Oil Surface & Thermal | 4/4 | Complete   | 2026-07-20 |
+| 2. Oil Surface & Thermal | 4/4 | Complete    | 2026-07-20 |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

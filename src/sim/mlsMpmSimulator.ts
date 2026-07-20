@@ -31,7 +31,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { qMul, quatConjugate, rotateByQuat, sdfLocal } from './sdf';
+import { qMul, quatConjugate, rotateByQuat, sdfGradLocal, sdfLocal } from './sdf';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TslNode = any;
@@ -74,7 +74,21 @@ export const DEFAULT_PARTICLE_COUNT = 262144;
 // of magnitude below the ~8.5 grid-units/s rest noise floor.
 const FIXED_POINT_MULTIPLIER = 1e6;
 const STIFFNESS = 50;
-const REST_DENSITY = 1.5;
+// Recalibrated in plan 03-02 (coordinator-approved reopening of the Phase 1
+// invariant): restDensity at the 262144 default is now ≈ the spawn-lattice
+// density (262144 / ~90.8k spawn cells ≈ 2.89, rounded to 3.0 so the spawn
+// sits a hair BELOW rest and settles gently). The old value (12 at 262k,
+// scaled from the official example's 1.5@32768) never matched any physical
+// state: the spawn was at ρ/ρ0 ≈ 0.24 → zero EOS pressure → free-fall
+// collapse into a ~2.5-cell puddle at 2.6× compression — too shallow to
+// submerge any coupling test body (measured via grid mass columns in 03-02).
+// At 3.0 the same 262144 particles settle into an ~11-cell pool (surface
+// ≈ y=13 cells), deep enough for r=3-cell bodies to float/sink visibly.
+// Depths beyond ~14 cells (restDensity ≤ 2.4) were measured UNSTABLE at
+// the fixed particle budget: per-particle EOS impulses scale with
+// column-weight/ρ, and the rest state rides the CFL cap (maxV pinned
+// 22-24, persistent sloshing) — 11 cells is the deepest calm point.
+const REST_DENSITY = 3.0; // at DEFAULT_PARTICLE_COUNT — see setParticleCount
 const GRAVITY = -96;
 const WORKGROUP_SIZE = 64;
 // CFL clamp factor (research Pattern 3 + Pitfall 4): bounds particle speed to
@@ -278,6 +292,22 @@ export class MlsMpmSimulator {
    * bound is trivially true because ~19 samples share each cell). 1.2 sits
    * between body-only (1.0×) and body+fluid (~1.33× for the ρ3 sinker). */
   readonly submergedThresholdUniform = uniform(1.2);
+  /** g2p particle-vs-body pushout stiffness, /s per unit penetration (plan
+   * 03-02 Task 3): velocity correction along the SDF gradient — the exact
+   * clampToRoundedBox predictive pattern, never a position teleport. */
+  readonly pushStiffnessUniform = uniform(20);
+  /** Coupling-density floor (research stiffening fallback, continuous form).
+   * Light bodies EXCHANGE with the grid at max(relDensity, floor)·restDensity
+   * while gravity/inertia use the true mass. Pure mass-weighted mixing
+   * delivers only the body's node-mass share of the fluid's pressure
+   * momentum — a ρ0.5 floater receives ~25% of Archimedes and can never
+   * float (measured: grounded at every calibration). Raising the exchange
+   * mass moves the sampled scheme toward its hard-BC limit (the research's
+   * documented fallback) WITHOUT any directional force: mixing conserves
+   * momentum for ANY exchange mass, and buoyancy still arises solely from
+   * the fluid's pressure field. Bodies at relDensity ≥ floor are untouched.
+   * 0 = pure mass-weighted exchange (the knob's off position). */
+  readonly couplingDensityFloorUniform = uniform(2.0);
 
   private readonly spawnSlotUniform = uniform(0, 'int');
   private readonly spawnPosUniform = uniform(new THREE.Vector3());
@@ -830,6 +860,48 @@ export class MlsMpmSimulator {
       // back to grid units for storage
       particleVelocity.mulAssign(vec3(GRID_SIZE));
 
+      // Particle-vs-body pushout (plan 03-02 Task 3): the penetration guard.
+      // Uniform-bounded loop — zero bodies iterates ZERO times (Pitfall 6);
+      // bounding-sphere early-out rejects ~95% of particles cheaply. If the
+      // PREDICTED position lands inside the body SDF, add a velocity
+      // correction along the world-rotated analytic gradient — the exact
+      // clampToRoundedBox predictive pattern. Velocity correction, NEVER a
+      // position teleport (teleports inject energy — research PITFALLS #9).
+      // Runs BEFORE the CFL clamp so pushout velocities are bounded too.
+      Loop(
+        { start: int(0), end: this.activeBodyCountUniform, type: 'int', name: 'bi', condition: '<' },
+        ({ bi }: Kernel) => {
+          const body = this.bodyBuffer.element(bi);
+          If(body.get('alive').equal(int(1)), () => {
+            const sp = body.get('shapeParams');
+            const rBound = select(
+              body.get('shapeType').equal(int(0)),
+              sp.x,
+              sp.xyz.length(),
+            ).toConst('rBound');
+            // Predicted position, normalized units (velocity is grid-units/s
+            // at this point — one lookahead conversion, no stored division).
+            const predicted = particlePosition
+              .add(particleVelocity.mul(this.dtUniform).div(GRID_SIZE))
+              .toConst('predicted');
+            const toBody = predicted.sub(body.get('position')).toConst('toBody');
+            If(toBody.length().lessThan(rBound.add(2 / GRID_SIZE)), () => {
+              const pLocal = rotateByQuat(quatConjugate(body.get('quaternion')), toBody);
+              const d = sdfLocal(body.get('shapeType'), sp, pLocal).toConst('sdfD');
+              If(d.lessThan(0), () => {
+                const nWorld = rotateByQuat(
+                  body.get('quaternion'),
+                  sdfGradLocal(body.get('shapeType'), sp, pLocal),
+                );
+                particleVelocity.addAssign(
+                  nWorld.mul(d.negate()).mul(GRID_SIZE).mul(this.pushStiffnessUniform),
+                );
+              });
+            });
+          });
+        },
+      );
+
       // CFL clamp, applied after ALL velocity contributions (gather, gravity,
       // wall spring): |v| <= cflFactor * cellSize / dt with cellSize = 1/64 in
       // normalized units. Velocities are stored in grid units, and
@@ -1012,15 +1084,15 @@ export class MlsMpmSimulator {
         Return();
       });
 
-      // Sample mass m_s = relDensity · restDensity · V_aabb_cells / 4096
-      // (V in grid-cell units) — density-consistent with the fluid: summed
-      // over live samples this reproduces relDensity·restDensity·V_shape,
-      // i.e. interior body cells carry mass ≈ relDensity·restDensity, the
-      // same scale as fluid cells at rest (restDensity per cell).
+      // Exchange sample mass m_s = max(relDensity, couplingDensityFloor) ·
+      // restDensity · V_aabb_cells / 4096 (V in grid-cell units) — density-
+      // consistent with the fluid: interior body cells carry exchange mass ≈
+      // coupled-density·restDensity, the same scale as fluid cells at rest.
+      // The floor (see couplingDensityFloorUniform) affects ONLY the
+      // grid exchange; the body's gravity and inertia use its true mass.
       const halfCells = half.mul(GRID_SIZE).toConst('halfCells');
       const vAabbCells = halfCells.x.mul(halfCells.y).mul(halfCells.z).mul(8).toConst('vAabbCells');
-      const mS = b
-        .get('relDensity')
+      const mS = max(b.get('relDensity'), this.couplingDensityFloorUniform)
         .mul(this.restDensityUniform)
         .mul(vAabbCells)
         .div(SAMPLES_PER_BODY)
@@ -1142,12 +1214,14 @@ export class MlsMpmSimulator {
       atomicAdd(bin.get('heat'), int(mS.mul(tMixed.sub(bodyT)).mul(BODY_HEAT_SCALE)));
 
       // Submerged test: gathered total mass beyond the body's OWN local
-      // density contribution (relDensity·restDensity) means fluid shares the
-      // sample's cells. Threshold is the submergedThreshold knob (03-03
-      // tunes it; nothing consumes submergedMass this plan — diag evidence).
+      // density contribution (coupled density · restDensity) means fluid
+      // shares the sample's cells. Threshold is the submergedThreshold knob
+      // (03-03 tunes it; nothing consumes submergedMass this plan — diag).
       If(
         gatheredMass.greaterThan(
-          b.get('relDensity').mul(this.submergedThresholdUniform).mul(this.restDensityUniform),
+          max(b.get('relDensity'), this.couplingDensityFloorUniform)
+            .mul(this.submergedThresholdUniform)
+            .mul(this.restDensityUniform),
         ),
         () => {
           atomicAdd(bin.get('submergedMass'), int(mS.mul(BODY_MASS_SCALE)));
@@ -1384,8 +1458,9 @@ export class MlsMpmSimulator {
 
     // restDensity ∝ count with the FIXED spawn volume (research Pitfall 2):
     // keeps the settled oil level identical at every count — load-bearing for
-    // the plan 01-04 budget sweep.
-    this.restDensityUniform.value = 1.5 * (count / 32768);
+    // the plan 01-04 budget sweep. Reference recalibrated in 03-02 (see
+    // REST_DENSITY): 3.0 at the 262144 default = spawn-lattice density.
+    this.restDensityUniform.value = REST_DENSITY * (count / DEFAULT_PARTICLE_COUNT);
 
     this.updateSpawnLattice(count);
 

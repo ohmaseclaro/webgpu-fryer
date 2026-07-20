@@ -40,6 +40,10 @@ export interface PanelOptions {
     kBodyHeatRate: { value: number };
     /** Submerged-sample mass-ratio threshold (03-03 diag knob). */
     submergedThreshold: { value: number };
+    /** g2p particle-vs-body pushout stiffness (Task 3 penetration guard). */
+    pushStiffness: { value: number };
+    /** Coupling-density floor for light bodies (0 = pure mass-weighted). */
+    couplingDensityFloor: { value: number };
   };
   /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
   surface: {
@@ -168,6 +172,8 @@ export function createPanel({
   debugFolder.add(rigid.kBodyDrag, 'value', 0, 5, 0.05).name('kBodyDrag');
   debugFolder.add(rigid.kBodyHeatRate, 'value', 0, 5, 0.05).name('kBodyHeatRate');
   debugFolder.add(rigid.submergedThreshold, 'value', 1, 3, 0.05).name('submergedThreshold');
+  debugFolder.add(rigid.pushStiffness, 'value', 0, 60, 1).name('pushStiffness');
+  debugFolder.add(rigid.couplingDensityFloor, 'value', 0, 4, 0.1).name('couplingDensityFloor');
 
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)

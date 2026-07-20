@@ -197,6 +197,8 @@ async function main(): Promise<void> {
       kBodyDrag: sim.kBodyDragUniform,
       kBodyHeatRate: sim.kBodyHeatRateUniform,
       submergedThreshold: sim.submergedThresholdUniform,
+      pushStiffness: sim.pushStiffnessUniform,
+      couplingDensityFloor: sim.couplingDensityFloorUniform,
     },
     surface: {
       initialMode: renderMode.mode,

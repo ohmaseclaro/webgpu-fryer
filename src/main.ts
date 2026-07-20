@@ -3,6 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { DT, TimeControl } from './controls/timeControl';
+import {
+  createThrowControl,
+  type ThrowFeelKnobs,
+  type ThrowObjectSelection,
+} from './controls/throwControl';
 import { createBasin } from './render/basin';
 import { createBodyView } from './render/bodyView';
 import { FluidSurface } from './render/fluidSurface';
@@ -316,6 +321,48 @@ async function boot(): Promise<Session> {
     dropBody(1.05, 0);
   };
 
+  // Plan 03-05 OBJ-01: throw-object selector + feel knobs (Open Question 2 —
+  // untuned starts; live UAT records finals). Shared mutable state with
+  // throwControl + panel.
+  const throwSelection: ThrowObjectSelection = {
+    shape: 'sphere',
+    relDensity: 1.0,
+    temperature: 'ambient',
+  };
+  const throwFeel: ThrowFeelKnobs = {
+    k: 90, // full-canvas-height drag → throwSpeedClamp default (untuned)
+    thetaDeg: 45, // research θ ≈ 45° (untuned)
+    originHeight: 0.75, // research ≈ 0.75 (untuned)
+  };
+
+  /** Spawn-on-release from Shift-drag aim (plan 03-05). Velocity already
+   * clamped at the mapping; spawn helper uses selected shape/density/temp. */
+  const throwBody = (origin: THREE.Vector3, velocityGu: THREE.Vector3): void => {
+    const frozen = throwSelection.temperature === 'frozen';
+    if (frozen) {
+      sim.kBodyHeatRateUniform.value = FROZEN_BODY_HEAT_RATE;
+    }
+    const temperature = frozen ? 0 : sim.heaterTempUniform.value;
+    if (throwSelection.shape === 'box') {
+      sim.spawnBody(renderer, {
+        position: origin,
+        velocity: velocityGu,
+        shapeType: 1,
+        shapeParams: new THREE.Vector4(BOX_HALF, BOX_HALF, BOX_HALF, 0),
+        relDensity: throwSelection.relDensity,
+        temperature,
+      });
+    } else {
+      sim.spawnBody(renderer, {
+        position: origin,
+        velocity: velocityGu,
+        shapeParams: new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0),
+        relDensity: throwSelection.relDensity,
+        temperature,
+      });
+    }
+  };
+
   // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
   // particle-count slider + readouts, debug tunables.
   const panel = createPanel({
@@ -342,6 +389,8 @@ async function boot(): Promise<Session> {
       dropBoxFloater: () => dropBox(0.5),
       dropBoxSinker: () => dropBox(3.0),
     },
+    throwSelection,
+    throwFeel,
     rigid: {
       throwSpeedClamp: sim.throwSpeedClampUniform,
       restitution: sim.restitutionUniform,
@@ -361,6 +410,20 @@ async function boot(): Promise<Session> {
     setParticleCount: applyParticleCount,
     velocityView,
     tempSliceView,
+  });
+
+  // Plan 03-05: Shift-drag aim + preview arc. Must dispose() on device-loss
+  // recovery (listeners/arc mesh would otherwise leak across re-boots).
+  const throwControl = createThrowControl({
+    canvas: renderer.domElement,
+    camera,
+    controls,
+    scene,
+    basinCenter: BASIN_CENTER,
+    getThrowSpeedClamp: () => sim.throwSpeedClampUniform.value,
+    feel: throwFeel,
+    selection: throwSelection,
+    onThrow: throwBody,
   });
 
   // --- Viewport sizing: coalesce ResizeObserver + window resize to 1/frame (D3/D8) ---
@@ -666,6 +729,9 @@ async function boot(): Promise<Session> {
     if (device) {
       device.onuncapturederror = null;
     }
+    // Plan 03-05: tear down Shift/pointer listeners + arc before controls/
+    // scene so device-loss recovery cannot leak them across re-boots.
+    throwControl.dispose();
     panel.dispose();
     fluidSurface.dispose();
     envTexture?.dispose();

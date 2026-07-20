@@ -2,6 +2,10 @@ import GUI from 'lil-gui';
 import Stats from 'stats-gl';
 import type * as THREE from 'three/webgpu';
 import type { TimeControl } from '../controls/timeControl';
+import type {
+  ThrowFeelKnobs,
+  ThrowObjectSelection,
+} from '../controls/throwControl';
 import type { FluidSurface } from '../render/fluidSurface';
 import { MAX_PARTICLES, MIN_PARTICLES } from '../sim/mlsMpmSimulator';
 
@@ -38,6 +42,16 @@ export interface PanelOptions {
     dropBoxFloater: () => void;
     dropBoxSinker: () => void;
   };
+  /**
+   * Throw-object selector (plan 03-05 OBJ-01) — Shift-drag release spawns
+   * with these params. Shared mutable state with throwControl.
+   */
+  throwSelection: ThrowObjectSelection;
+  /**
+   * Aim-mapping feel knobs (research Open Question 2) — untuned starts;
+   * tune live in UAT, record finals. Shared with throwControl.
+   */
+  throwFeel: ThrowFeelKnobs;
   /** Rigid tunables (knob discipline — every non-physical constant a knob). */
   rigid: {
     throwSpeedClamp: { value: number };
@@ -109,6 +123,8 @@ export function createPanel({
   thermal,
   particleColorModeUniform,
   objects,
+  throwSelection,
+  throwFeel,
   rigid,
   surface,
   hasTimestampQuery,
@@ -170,14 +186,44 @@ export function createPanel({
     .listen()
     .disable();
 
-  // OBJ (plan 03-01 + 03-03 + 03-04): drop test bodies from a fixed point
-  // above the oil. Sphere + box roster (research Pattern 4 minimum).
+  // OBJ (plan 03-01 + 03-03 + 03-04 + 03-05): drop buttons stay; throw
+  // selector drives Shift-drag spawn-on-release (research Pattern 6).
   const objectsFolder = gui.addFolder('Objects');
   objectsFolder.add(objects, 'dropFloater').name('Drop floater (ρ 0.5)');
   objectsFolder.add(objects, 'dropSinker').name('Drop sinker (ρ 3.0)');
   objectsFolder.add(objects, 'dropFrozenSphere').name('Drop frozen sphere');
   objectsFolder.add(objects, 'dropBoxFloater').name('Drop box (floater ρ 0.5)');
   objectsFolder.add(objects, 'dropBoxSinker').name('Drop box (sinker ρ 3.0)');
+
+  // Throw-object selector (plan 03-05 OBJ-01): shape / density / temperature.
+  // lil-gui string enums write back into the shared selection object.
+  const throwGui = {
+    shape: throwSelection.shape as string,
+    relDensity: String(throwSelection.relDensity),
+    temperature: throwSelection.temperature as string,
+  };
+  objectsFolder
+    .add(throwGui, 'shape', ['sphere', 'box'])
+    .name('Throw shape')
+    .onChange((v: string) => {
+      throwSelection.shape = v as ThrowObjectSelection['shape'];
+    });
+  objectsFolder
+    .add(throwGui, 'relDensity', {
+      'floater 0.5': '0.5',
+      'neutral 1.0': '1',
+      'sinker 3.0': '3',
+    })
+    .name('Throw density')
+    .onChange((v: string) => {
+      throwSelection.relDensity = Number(v);
+    });
+  objectsFolder
+    .add(throwGui, 'temperature', ['ambient', 'frozen'])
+    .name('Throw temp')
+    .onChange((v: string) => {
+      throwSelection.temperature = v as ThrowObjectSelection['temperature'];
+    });
 
   const debugFolder = gui.addFolder('Debug');
 
@@ -189,6 +235,12 @@ export function createPanel({
   debugFolder.add(rigid.oilSurfaceY, 'value', 0, 0.5, 0.001).name('oilSurfaceY');
   debugFolder.add(rigid.pushStiffness, 'value', 0, 60, 1).name('pushStiffness');
   debugFolder.add(rigid.couplingDensityFloor, 'value', 0, 4, 0.1).name('couplingDensityFloor');
+
+  // Aim-mapping feel (research Open Question 2) — untuned starting points;
+  // orchestrator tunes live in UAT and records finals.
+  debugFolder.add(throwFeel, 'k', 10, 200, 1).name('throwK');
+  debugFolder.add(throwFeel, 'thetaDeg', 0, 90, 1).name('throwTheta°');
+  debugFolder.add(throwFeel, 'originHeight', 0.4, 1.0, 0.01).name('throwOriginY');
 
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)

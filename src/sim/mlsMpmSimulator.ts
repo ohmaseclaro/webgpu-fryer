@@ -112,6 +112,15 @@ const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
  * recycling — spawn is O(1), throw spam can never allocate). */
 export const MAX_BODIES = 8;
 
+/** Bubble secondary-particle pool (plan 04-01 / research Pattern 1). Cap is a
+ * compile-time constant — never a GUI knob (threat T-04-01). Split into a
+ * micro region [0, MICRO_POOL) and an object region [MICRO_POOL, MAX): clean
+ * oil can never boil no matter how the rate knob is set; eruption can never
+ * be starved by shimmer. This plan writes only the object region. */
+export const MAX_BUBBLES = 4096;
+const MICRO_POOL = 256;
+const OBJECT_POOL = MAX_BUBBLES - MICRO_POOL;
+
 /** Solid-sample lattice per body (research Pattern 3): a fixed 16³ lattice
  * over the body's local AABB. 8 bodies × 4096 = 32768 threads per coupling
  * pass — smaller than any p2g pass (threat T-03-04: bounded dispatch). */
@@ -152,6 +161,8 @@ export interface BodySpawnOptions {
   relDensity?: number;
   /** Normalized [0,1], same scale as fluid T. */
   temperature?: number;
+  /** Water reserve [0,1] — drives vapor emission (BUBL-02/03). Default 0. */
+  moisture?: number;
 }
 
 // Diagnostics fixed-point scales (research Pattern 7). Speeds are CFL-bounded
@@ -176,6 +187,8 @@ export interface DiagSample {
   maxBodyV: number;
   /** Slot-0 submergedMass / bodyMass (Archimedes check; 0 when slot 0 idle). */
   subRatio: number;
+  /** Live bubbles with life > 0 (BUBL-03 evidence; appended diag index 7). */
+  bubbleCount: number;
 }
 
 // Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
@@ -324,6 +337,43 @@ export class MlsMpmSimulator {
    * 0 = pure mass-weighted exchange (the knob's off position). */
   readonly couplingDensityFloorUniform = uniform(2.0);
 
+  // --- Bubbles (plan 04-01) — secondary particles, one-way (D-02) --------
+  /** GPU bubble pool. Consumed by bubbleView's positionNode (zero readback). */
+  readonly bubbleBuffer: Kernel;
+  /** Ring counters: [0]=micro region, [1]=object region. Count 2, not 1
+   * (r185 1-element struct buffer is unindexable — same constraint as diag). */
+  readonly bubbleCounters: Kernel;
+  /** Advect + free-surface pop. The only new compute pass for bubbling;
+   * emission rides solidGather (zero new dispatches). Public so main.ts can
+   * grace-timer-gate the dispatch (Pattern 6). */
+  readonly bubbleAdvectKernel: Kernel;
+  /** Zero every slot's life + both counters + frame seed. */
+  readonly clearBubblesKernel: Kernel;
+
+  /** Emission rate, bubbles/second/sample at moisture=1 and drive=1.
+   * Conservative default — Debug knob goes up, never needs to come down. */
+  readonly emissionRateUniform = uniform(0.5);
+  /** Water boiling point in normalized T: (100−20)/180 ≈ 0.444. Driving
+   * term is identically zero below this — cold-oil objects cannot bubble. */
+  readonly tBoilUniform = uniform(0.444);
+  /** Eruption bubble radius, normalized units (~0.5 cell). */
+  readonly bubbleRadiusUniform = uniform(0.5 / GRID_SIZE);
+  /** Bubble lifetime, seconds (research A3 starting point). */
+  readonly bubbleLifeUniform = uniform(2.0);
+  /** Buoyant rise, grid-units/s. Calibrated against measured plume speeds
+   * (6–11 gu/s), NOT SI Stokes — sim gravity is ~22× weaker. Bound < ~24
+   * gu/s so bubbles cannot tunnel past the free-surface pop band. */
+  readonly bubbleRiseUniform = uniform(16);
+  /** Moisture quantum removed per emitted bubble — BUBL-03 fade IS
+   * conservation: moisture decreases by exactly emitted × this. */
+  readonly moisturePerBubbleUniform = uniform(0.001);
+  /** Per-step hash seed — MANDATORY: hash(instanceIndex) alone is fixed per
+   * thread and would emit from the same lattice points forever. */
+  readonly frameSeedUniform = uniform(0, 'int');
+  /** Stub for plan 04-02 micro-bubble seeder. Default 0 → zero-cost skip
+   * path treats micro emission as off (Pattern 6). */
+  readonly microBubbleRateUniform = uniform(0);
+
   private readonly spawnSlotUniform = uniform(0, 'int');
   private readonly spawnPosUniform = uniform(new THREE.Vector3());
   private readonly spawnVelUniform = uniform(new THREE.Vector3());
@@ -334,6 +384,7 @@ export class MlsMpmSimulator {
   private readonly spawnShapeParamsUniform = uniform(new THREE.Vector4());
   private readonly spawnRelDensityUniform = uniform(1);
   private readonly spawnTemperatureUniform = uniform(0);
+  private readonly spawnMoistureUniform = uniform(0);
 
   /** CPU mirror of slot occupancy — spawn bookkeeping only (slots never
    * deactivate on the GPU this phase; reset clears both sides). */
@@ -408,11 +459,15 @@ export class MlsMpmSimulator {
       // Field named `alive`, not `active` — `active` is a RESERVED KEYWORD
       // in WGSL and fails shader-module creation (found live in 03-01 UAT).
       alive: { type: 'int' }, // 0 = free slot
+      // LAST field — lands at @108 inside existing 112 B padding so every
+      // prior offset (incl. alive@104 / __uatBodyState base+26) is unchanged.
+      moisture: { type: 'float' }, // water reserve [0,1]; BUBL-02/03
     });
     this.bodyBuffer = instancedArray(MAX_BODIES, bodyStruct);
 
     // Per-body coupling bins: 8 atomic i32 channels (fixed-point encoded
-    // with their own scales — see BODY_*_SCALE arithmetic above).
+    // with their own scales — see BODY_*_SCALE arithmetic above) + one
+    // raw count channel for vapor emission (plan 04-01, not fixed-point).
     const binsStruct = struct({
       impulseX: { type: 'int', atomic: true },
       impulseY: { type: 'int', atomic: true },
@@ -422,6 +477,7 @@ export class MlsMpmSimulator {
       angImpZ: { type: 'int', atomic: true },
       heat: { type: 'int', atomic: true },
       submergedMass: { type: 'int', atomic: true },
+      bubblesEmitted: { type: 'int', atomic: true },
     });
     this.binsBuffer = instancedArray(MAX_BODIES, binsStruct);
 
@@ -435,6 +491,30 @@ export class MlsMpmSimulator {
       atomicStore(bin.get('angImpZ'), 0);
       atomicStore(bin.get('heat'), 0);
       atomicStore(bin.get('submergedMass'), 0);
+      atomicStore(bin.get('bubblesEmitted'), 0);
+    };
+
+    // Bubble pool (plan 04-01 / research Pattern 1): 32 B/slot, life<=0 = free.
+    // No stored velocity — terminal rise is instantaneous at this scale.
+    const bubbleStruct = struct({
+      position: { type: 'vec3' }, // normalized [0,1] — project-wide convention
+      radius: { type: 'float' }, // normalized units; 1 cell = 1/GRID_SIZE
+      life: { type: 'float' }, // seconds remaining; <= 0 == free slot
+    });
+    this.bubbleBuffer = instancedArray(MAX_BUBBLES, bubbleStruct);
+    this.bubbleCounters = instancedArray(
+      2,
+      struct({ next: { type: 'int', atomic: true } }),
+    );
+
+    /** Ring allocation: never fails; saturating overwrite is the documented cap. */
+    const allocBubble = (counterIdx: number, base: number, size: number): TslNode => {
+      // atomicAdd returns AtomicFunctionNode; cast through Kernel like decodeFixedPoint.
+      const ticket = atomicAdd(
+        this.bubbleCounters.element(counterIdx).get('next'),
+        int(1),
+      ) as Kernel;
+      return int(ticket).mod(int(size)).add(int(base));
     };
 
     // WebGPU only has int atomics: encode floats as fixed-point i32.
@@ -953,6 +1033,8 @@ export class MlsMpmSimulator {
       // BODY_MASS_SCALE so CPU subRatio = submergedMass / bodyMass.
       submergedMass: { type: 'int', atomic: true },
       bodyMass: { type: 'int', atomic: true },
+      // Appended at index 7 — never reorder; decodeDiagnostics reads fixed indices.
+      bubbleCount: { type: 'int', atomic: true },
     });
     // Count 2, not 1: r185's WGSLNodeBuilder.isCustomStruct declares a
     // 1-element struct buffer as a bare (unindexable) struct — .element(0)
@@ -971,6 +1053,7 @@ export class MlsMpmSimulator {
       atomicStore(d.get('heightSum'), 0);
       atomicStore(d.get('tempSum'), 0);
       atomicStore(d.get('maxBodyV'), 0);
+      atomicStore(d.get('bubbleCount'), 0);
     })()
       .compute(1, [1, 1, 1])
       .setName('diagClearKernel');
@@ -1035,6 +1118,13 @@ export class MlsMpmSimulator {
           );
         });
       });
+
+      // Live bubble count (plan 04-01 / Pattern 9): threads 0..MAX_BUBBLES-1
+      // piggyback on the particle reduction (NUM_PARTICLES ≫ MAX_BUBBLES).
+      If(instanceIndex.lessThan(uint(MAX_BUBBLES)), () => {
+        const bubLife = this.bubbleBuffer.element(instanceIndex).get('life');
+        atomicAdd(d.get('bubbleCount'), select(bubLife.greaterThan(0), int(1), int(0)));
+      });
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('diagReduceKernel');
@@ -1062,6 +1152,7 @@ export class MlsMpmSimulator {
       b.get('relDensity').assign(this.spawnRelDensityUniform);
       b.get('temperature').assign(this.spawnTemperatureUniform);
       b.get('alive').assign(int(1));
+      b.get('moisture').assign(this.spawnMoistureUniform);
       zeroBins(this.spawnSlotUniform);
     })()
       .compute(1, [1, 1, 1])
@@ -1076,6 +1167,7 @@ export class MlsMpmSimulator {
       const b = this.bodyBuffer.element(instanceIndex);
       b.get('alive').assign(int(0));
       b.get('invMass').assign(0); // 0 while inactive (struct contract)
+      b.get('moisture').assign(0);
       zeroBins(instanceIndex);
       // Slot-0: clear the persistent Archimedes snap (rigidIntegrate is
       // skipped at activeBodyCount 0, so it can't do this itself).
@@ -1137,7 +1229,10 @@ export class MlsMpmSimulator {
       // true sphere mass, while a box's nearly-full lattice sums to
       // ≈ ρ·rest·V_aabb = true box mass. Do NOT renormalize by live count
       // or a box that fills its AABB would double-count mass.
-      If(sdfLocal(shapeType, sp, pLocal).greaterThanEqual(0), () => {
+      // `d` is returned so solidGather can identify surface samples for
+      // vapor nucleation (plan 04-01): d > −surfaceBand.
+      const d = sdfLocal(shapeType, sp, pLocal).toConst('sdfD');
+      If(d.greaterThanEqual(0), () => {
         Return();
       });
 
@@ -1191,7 +1286,7 @@ export class MlsMpmSimulator {
       });
 
       const bodyT = b.get('temperature').toConst('bodyT');
-      return { b, bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT };
+      return { b, bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT, d };
     };
 
     this.solidScatterKernel = Fn(() => {
@@ -1236,7 +1331,7 @@ export class MlsMpmSimulator {
     // buoyancy, float/sink, and bob all EMERGE from this exchange — no
     // hand-coded forces anywhere (research anti-pattern list).
     this.solidGatherKernel = Fn(() => {
-      const { bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT } = solidSample();
+      const { b, bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT, d } = solidSample();
 
       // g2p's 3×3×3 B-spline gather over the decoded grid (velocity + mass)
       // and the post-thermal temperature field.
@@ -1247,6 +1342,7 @@ export class MlsMpmSimulator {
 
       const vMixed = vec3(0).toVar('vMixed');
       const tMixed = float(0).toVar('tMixed');
+      const massMixed = float(0).toVar('massMixed');
       Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
         Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
           Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
@@ -1259,6 +1355,7 @@ export class MlsMpmSimulator {
             const cellData = cellBufferFloat.element(ptr);
             vMixed.addAssign(cellData.xyz.mul(weight));
             tMixed.addAssign(gridTempNew.element(ptr).mul(weight));
+            massMixed.addAssign(cellData.w.mul(weight));
           });
         });
       });
@@ -1276,6 +1373,41 @@ export class MlsMpmSimulator {
       atomicAdd(bin.get('angImpY'), int(ang.y.mul(BODY_TORQUE_SCALE)));
       atomicAdd(bin.get('angImpZ'), int(ang.z.mul(BODY_TORQUE_SCALE)));
       atomicAdd(bin.get('heat'), int(mS.mul(tMixed.sub(bodyT)).mul(BODY_HEAT_SCALE)));
+
+      // --- vapor nucleation (BUBL-02) — rides this existing 32768-thread
+      // pass; ZERO new dispatches. Surface samples only, and only where
+      // there is actually oil around the sample.
+      const surfaceBand = float(1.5)
+        .div(BODY_LATTICE)
+        .mul(b.get('shapeParams').x)
+        .toConst('surfaceBand');
+      If(d.greaterThan(surfaceBand.negate()).and(massMixed.greaterThan(0)), () => {
+        // Rate in bubbles/second/sample × dt so catch-up steps and slow-mo
+        // are both automatically correct (Pitfall 2).
+        const drive = max(float(0), tMixed.sub(this.tBoilUniform)).toConst('drive');
+        // Cast through float: b.get() is loosely typed and .mul overload
+        // resolution can pick a vec3 path without an explicit scalar cast.
+        const pEmit = float(
+          this.emissionRateUniform
+            .mul(float(b.get('moisture') as Kernel))
+            .mul(drive)
+            .mul(this.dtUniform) as Kernel,
+        ).toConst('pEmit');
+        // frameSeedUniform is MANDATORY: hash(instanceIndex) alone is fixed
+        // per thread and would emit from the same lattice points forever.
+        If(
+          hash(instanceIndex.add(uint(this.frameSeedUniform))).lessThan(pEmit),
+          () => {
+            const slot = allocBubble(1, MICRO_POOL, OBJECT_POOL);
+            const bub = this.bubbleBuffer.element(slot);
+            bub.get('position').assign(xWorld);
+            bub.get('radius').assign(this.bubbleRadiusUniform);
+            bub.get('life').assign(this.bubbleLifeUniform);
+            // Depletion is EXACTLY emission — BUBL-03 causality (Pattern 3).
+            atomicAdd(bin.get('bubblesEmitted'), int(1));
+          },
+        );
+      });
 
       // Archimedes submergedMass (diag-only): geometric fraction below the
       // flat oil surface — NOT fluid-mass-at-sample. A submerged body
@@ -1368,6 +1500,15 @@ export class MlsMpmSimulator {
           0.0,
           1.05,
         ),
+      );
+
+      // Moisture depletion (BUBL-03): exactly emission × quantum — no parallel
+      // decay timer (Pitfall 4). bubblesEmitted is a raw count, not fixed-point.
+      const emitted = float(
+        atomicLoad(bin.get('bubblesEmitted')) as Kernel,
+      ).toConst('emitted');
+      b.get('moisture').assign(
+        max(float(0), b.get('moisture').sub(emitted.mul(this.moisturePerBubbleUniform))),
       );
 
       // Gravity: the SAME uniform the particles use (−96 grid-units/s²
@@ -1497,6 +1638,80 @@ export class MlsMpmSimulator {
       .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
       .setName('rigidIntegrateKernel');
 
+    // --- bubbleAdvect (plan 04-01 / Pattern 5): rise + free-surface pop ----
+    // Straight-line, no Loop (Metal watchdog / T-04-02). Writes NOTHING back
+    // into the fluid (D-02 / PITFALLS #13 — one-way secondary particles).
+    this.bubbleAdvectKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(MAX_BUBBLES)), () => {
+        Return();
+      });
+      const bub = this.bubbleBuffer.element(instanceIndex);
+      const life = bub.get('life').toVar('life');
+      If(life.lessThanEqual(0), () => {
+        Return();
+      }); // free slot — ~0 cost
+
+      const pos = bub.get('position').toVar('pos');
+      const cell = cellPtrOf(ivec3(pos.mul(GRID_SIZE))).toConst('cell');
+      const cellData = cellBufferFloat.element(cell).toConst('cellData');
+
+      // POP: no fluid mass here means the bubble broke the free surface
+      // (identical test to thermalKernel free-surface cooling).
+      If(cellData.w.lessThanEqual(0), () => {
+        bub.get('life').assign(0);
+        Return();
+      });
+
+      // Terminal velocity is instantaneous: fluid velocity + radius-scaled
+      // rise. Calibrated against MEASURED plume speeds (6–11 gu/s), NOT SI
+      // Stokes — sim gravity is ~22× weaker than physical (Pattern 5).
+      const rise = this.bubbleRiseUniform.mul(
+        bub.get('radius').div(this.bubbleRadiusUniform),
+      );
+      // vec3(0,1,0)*rise avoids TSL overload friction on vec3(0, scalar, 0).
+      const v = cellData.xyz.add(vec3(0, 1, 0).mul(rise)).toConst('v');
+      pos.addAssign(v.mul(this.dtUniform).div(GRID_SIZE));
+      bub.get('position').assign(
+        clamp(
+          pos,
+          vec3(WALL_CELLS / GRID_SIZE),
+          vec3((GRID_SIZE - WALL_CELLS) / GRID_SIZE),
+        ),
+      );
+      bub.get('life').assign(life.sub(this.dtUniform));
+
+      // Counter hygiene: keep the monotonic ring counters bounded (thread 0).
+      If(instanceIndex.equal(uint(0)), () => {
+        const c0 = this.bubbleCounters.element(0).get('next');
+        atomicStore(
+          c0,
+          int(atomicLoad(c0) as Kernel).mod(int(MICRO_POOL)),
+        );
+        const c1 = this.bubbleCounters.element(1).get('next');
+        atomicStore(
+          c1,
+          int(atomicLoad(c1) as Kernel).mod(int(OBJECT_POOL)),
+        );
+      });
+    })()
+      .compute(MAX_BUBBLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('bubbleAdvectKernel');
+
+    // Clear: every bubble slot free + both counters + frame seed zeroed
+    // (determinism spot-check must not regress — Pattern 9).
+    this.clearBubblesKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(MAX_BUBBLES)), () => {
+        Return();
+      });
+      this.bubbleBuffer.element(instanceIndex).get('life').assign(0);
+      If(instanceIndex.equal(uint(0)), () => {
+        atomicStore(this.bubbleCounters.element(0).get('next'), 0);
+        atomicStore(this.bubbleCounters.element(1).get('next'), 0);
+      });
+    })()
+      .compute(MAX_BUBBLES, [WORKGROUP_SIZE, 1, 1])
+      .setName('clearBubblesKernel');
+
     this.setParticleCount(DEFAULT_PARTICLE_COUNT);
   }
 
@@ -1561,6 +1776,7 @@ export class MlsMpmSimulator {
     this.spawnShapeParamsUniform.value.copy(shapeParams);
     this.spawnRelDensityUniform.value = relDensity;
     this.spawnTemperatureUniform.value = opts.temperature ?? 0;
+    this.spawnMoistureUniform.value = opts.moisture ?? 0;
     renderer.compute(this.spawnKernel);
   }
 
@@ -1572,6 +1788,14 @@ export class MlsMpmSimulator {
     this.activeBodyCount = 0;
     this.activeBodyCountUniform.value = 0;
     await renderer.computeAsync(this.clearBodiesKernel);
+  }
+
+  /** Clear the bubble pool + ring counters + frame seed (plan 04-01).
+   * Composed into resetAll beside clearBodies — without it Reset leaves
+   * bubbles hanging in fresh cold oil. */
+  async clearBubbles(renderer: THREE.WebGPURenderer): Promise<void> {
+    this.frameSeedUniform.value = 0;
+    await renderer.computeAsync(this.clearBubblesKernel);
   }
 
   /** Decode a getArrayBufferAsync readback of diagAttribute (i32 layout). */
@@ -1588,6 +1812,7 @@ export class MlsMpmSimulator {
       // Archimedes ratio (OBJ-06): at rest ≈ relDensity for a floater.
       // 0 when slot 0 is idle / bodyMass unset (avoids Inf in the log).
       subRatio: bodyMass > 0 ? submergedMass / bodyMass : 0,
+      bubbleCount: ints[7],
     };
   }
 
@@ -1654,6 +1879,9 @@ export class MlsMpmSimulator {
    * activeBodyCount 0 (zero-cost idle, Pitfall 6). */
   step(renderer: THREE.WebGPURenderer, dt: number): void {
     this.dtUniform.value = dt;
+    // Frame seed advances once per granted step so nucleation is stochastic
+    // across time (Pitfall / Anti-Pattern: hash(instanceIndex) alone is fixed).
+    this.frameSeedUniform.value = (this.frameSeedUniform.value as number) + 1;
     renderer.compute(this.clearGridKernel);
     renderer.compute(this.p2g1Kernel);
     if (this.activeBodyCount > 0) renderer.compute(this.solidScatterKernel);

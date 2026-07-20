@@ -28,12 +28,15 @@ export interface PanelOptions {
   };
   /** Particle color mode: 0 = velocity ramp, 1 = temperature ramp (HEAT-05). */
   particleColorModeUniform: { value: number };
-  /** Rigid-body drop actions (plan 03-01 + 03-03 frozen preset). */
+  /** Rigid-body drop actions (plan 03-01 + 03-03 frozen + 03-04 boxes). */
   objects: {
     dropFloater: () => void;
     dropSinker: () => void;
     /** HEAT-04: T=0 slow sinker with low kBodyHeatRate (cool halo persists). */
     dropFrozenSphere: () => void;
+    /** Plan 03-04: box roster (shapeType 1) — floater / sinker. */
+    dropBoxFloater: () => void;
+    dropBoxSinker: () => void;
   };
   /** Rigid tunables (knob discipline — every non-physical constant a knob). */
   rigid: {
@@ -167,11 +170,14 @@ export function createPanel({
     .listen()
     .disable();
 
-  // OBJ (plan 03-01 + 03-03): drop test bodies from a fixed point above the oil.
+  // OBJ (plan 03-01 + 03-03 + 03-04): drop test bodies from a fixed point
+  // above the oil. Sphere + box roster (research Pattern 4 minimum).
   const objectsFolder = gui.addFolder('Objects');
   objectsFolder.add(objects, 'dropFloater').name('Drop floater (ρ 0.5)');
   objectsFolder.add(objects, 'dropSinker').name('Drop sinker (ρ 3.0)');
   objectsFolder.add(objects, 'dropFrozenSphere').name('Drop frozen sphere');
+  objectsFolder.add(objects, 'dropBoxFloater').name('Drop box (floater ρ 0.5)');
+  objectsFolder.add(objects, 'dropBoxSinker').name('Drop box (sinker ρ 3.0)');
 
   const debugFolder = gui.addFolder('Debug');
 

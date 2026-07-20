@@ -291,6 +291,20 @@ async function boot(): Promise<Session> {
     });
   };
 
+  // Plan 03-04: box with half-extents ~3.5 grid cells (normalized /64) —
+  // within the research ~3–4 cell band; cube so inertia is isotropic on
+  // axes and tumbling still reads via off-center fluid torque.
+  const BOX_HALF = 3.5 / GRID_SIZE;
+  const dropBox = (relDensity: number): void => {
+    sim.spawnBody(renderer, {
+      position: new THREE.Vector3(0.5, 0.75, 0.5),
+      velocity: new THREE.Vector3(),
+      shapeType: 1,
+      shapeParams: new THREE.Vector4(BOX_HALF, BOX_HALF, BOX_HALF, 0),
+      relDensity,
+    });
+  };
+
   // HEAT-04 frozen-sphere preset (plan 03-03): T_body = 0 in a hot basin is
   // a strong relative cold zone (no negative T — [0,1.05] clamp untouched).
   // kBodyHeatRate = 0.05 (10× below the 0.5 default) so the cool halo /
@@ -325,6 +339,8 @@ async function boot(): Promise<Session> {
       dropFloater: () => dropBody(0.5),
       dropSinker: () => dropBody(3.0),
       dropFrozenSphere,
+      dropBoxFloater: () => dropBox(0.5),
+      dropBoxSinker: () => dropBox(3.0),
     },
     rigid: {
       throwSpeedClamp: sim.throwSpeedClampUniform,

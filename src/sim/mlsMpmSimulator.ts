@@ -278,7 +278,7 @@ export class MlsMpmSimulator {
    * ≥ 2.5 cells still overlaps its previous footprint every substep — the
    * 03-02 coupling can never be outrun by a legal throw. */
   readonly throwSpeedClampUniform = uniform(90);
-  /** Rigid-contact restitution (basin walls now; body-body in 03-02). Bounce
+  /** Rigid-contact restitution (basin walls + body-body, plan 03-04). Bounce
    * belongs to rigid contacts ONLY — the fluid exchange is inelastic mixing. */
   readonly restitutionUniform = uniform(0.15);
   /** Reserve body drag, /s — DEFAULT 0: the mass-weighted mixing already IS
@@ -1126,6 +1126,14 @@ export class MlsMpmSimulator {
         .mul(half.mul(2))
         .sub(half)
         .toConst('pLocal');
+      // Live-sample count differs by shape (plan 03-04 / research Pattern 3):
+      // sphere keeps ~52% of the 16³ lattice (sdf < 0 inside the ball);
+      // box keeps ~100% (the lattice AABB IS the box). Sample mass is still
+      // m = ρ · restDensity · V_aabb / SAMPLES_PER_BODY — NOT / liveCount —
+      // so a sphere's Σ mSTrue over live samples ≈ (π/6)·ρ·rest·V_aabb =
+      // true sphere mass, while a box's nearly-full lattice sums to
+      // ≈ ρ·rest·V_aabb = true box mass. Do NOT renormalize by live count
+      // or a box that fills its AABB would double-count mass.
       If(sdfLocal(shapeType, sp, pLocal).greaterThanEqual(0), () => {
         Return();
       });
@@ -1283,9 +1291,10 @@ export class MlsMpmSimulator {
       .compute(MAX_BODIES * SAMPLES_PER_BODY, [WORKGROUP_SIZE, 1, 1])
       .setName('solidGatherKernel');
 
-    // --- rigidIntegrate (03-01 ballistic + 03-02 coupling-bin decode) -----
+    // --- rigidIntegrate (03-01 ballistic + 03-02 coupling-bin decode +
+    // 03-04 body-body contact) ------------------------------------------------
     // 1 workgroup, MAX_BODIES threads: bins decode → gravity → reserve drag
-    // → speed clamp → basin contact → advection → quaternion.
+    // → speed clamp → basin contact → body-body → advection → quaternion.
     this.rigidIntegrateKernel = Fn(() => {
       If(instanceIndex.greaterThanEqual(uint(MAX_BODIES)), () => {
         Return();
@@ -1301,6 +1310,13 @@ export class MlsMpmSimulator {
         });
         Return();
       });
+
+      // Start-of-kernel pose/vel snapshots for body-body contact (research
+      // A8): other threads have not written back yet, so buffer reads are
+      // the previous step's end state. 1-step-stale is fine at food-in-oil
+      // speeds; upgrade path is a two-pass contact into bins (~½ day).
+      const pos0 = b.get('position').toConst('pos0');
+      const v0 = b.get('velocity').toConst('v0');
 
       const v = b.get('velocity').toVar('v');
       const pos = b.get('position').toVar('pos');
@@ -1397,6 +1413,55 @@ export class MlsMpmSimulator {
         v.addAssign(n.mul(dist.mul(GRID_SIZE)));
       });
 
+      // Body-body contact (plan 03-04 / research Pattern 1 point 1): pairwise
+      // bounding-sphere pushout across ≤28 pairs at MAX_BODIES=8. Each thread
+      // updates ONLY its own velocity; the impulse is computed from shared
+      // start-of-kernel poses/vels so both sides apply equal-opposite Δp
+      // (momentum-conserving). Velocity corrections ONLY — no position
+      // teleports (teleports inject energy; same invariant as g2p pushout
+      // and basin contact). Low restitution via the shared restitution knob.
+      const rSelf = rBound;
+      const invMassSelf = b.get('invMass').toConst('invMassSelf');
+      Loop(
+        { start: int(0), end: int(MAX_BODIES), type: 'int', name: 'bj', condition: '<' },
+        ({ bj }: Kernel) => {
+          If(uint(bj).notEqual(instanceIndex), () => {
+            const o = this.bodyBuffer.element(bj);
+            If(o.get('alive').equal(int(1)), () => {
+              const oSp = o.get('shapeParams');
+              const rOther = select(
+                o.get('shapeType').equal(int(0)),
+                oSp.x,
+                oSp.xyz.length(),
+              ).toConst('rOther');
+              const delta = pos0.sub(o.get('position')).toConst('bbDelta');
+              const distBb = delta.length().toConst('bbDist');
+              const pen = rSelf.add(rOther).sub(distBb).toConst('bbPen');
+              If(pen.greaterThan(0).and(distBb.greaterThan(1e-6)), () => {
+                const nBb = delta.div(distBb).toConst('bbN');
+                // Relative approach along the center line from start-of-kernel
+                // velocities (symmetric across the pair — both threads read
+                // the same buffer values).
+                const vRel = v0.sub(o.get('velocity')).dot(nBb).toConst('bbVRel');
+                // Bounce when approaching + soft separation spring while
+                // overlapping (velocity-level depenetration, mass-weighted).
+                const bounce = select(
+                  vRel.lessThan(0),
+                  vRel.negate().mul(this.restitutionUniform.add(1)),
+                  float(0),
+                ).toConst('bbBounce');
+                const sep = pen.mul(GRID_SIZE).toConst('bbSep'); // gu/s
+                const jMag = bounce
+                  .add(sep)
+                  .div(invMassSelf.add(o.get('invMass')))
+                  .toConst('bbJ');
+                v.addAssign(nBb.mul(jMag.mul(invMassSelf)));
+              });
+            });
+          });
+        },
+      );
+
       // Position advection — the ONLY division by GRID_SIZE in the body
       // path (unit convention at the struct definition).
       pos.addAssign(v.div(GRID_SIZE).mul(this.dtUniform));
@@ -1444,8 +1509,10 @@ export class MlsMpmSimulator {
    * Spawn a rigid body into the next slot (first inactive, else recycle the
    * oldest — CPU ring counter). Computes mass = relDensity · restDensity ·
    * V_shape (V in grid-cell units) and the analytic inertia (sphere ⅖mr²;
-   * box m(w_y²+w_z²)/12 per axis, w = full extents), passes everything via
-   * the spawn uniforms, and dispatches the 1-thread spawn kernel.
+   * box I_x = m(w_y²+w_z²)/12 per axis with w = full extents = 2·half —
+   * equivalent to the research half-extent form m(h_y²+h_z²)/3), passes
+   * everything via the spawn uniforms, and dispatches the 1-thread spawn
+   * kernel.
    */
   spawnBody(renderer: THREE.WebGPURenderer, opts: BodySpawnOptions): void {
     // Slot policy: first inactive, else recycle oldest.

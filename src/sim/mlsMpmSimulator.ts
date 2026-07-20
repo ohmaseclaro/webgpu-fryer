@@ -89,7 +89,10 @@ const STIFFNESS = 50;
 // column-weight/ρ, and the rest state rides the CFL cap (maxV pinned
 // 22-24, persistent sloshing) — 11 cells is the deepest calm point.
 const REST_DENSITY = 3.0; // at DEFAULT_PARTICLE_COUNT — see setParticleCount
-const GRAVITY = -96;
+/** Gravity in grid-units/s² — shared by particles, rigidIntegrate, AND the
+ * aim preview arc (plan 03-05 / research Pitfall 2). Export so the CPU
+ * parabola divides the SAME constant the integrator uses. */
+export const GRAVITY = -96;
 const WORKGROUP_SIZE = 64;
 // CFL clamp factor (research Pattern 3 + Pitfall 4): bounds particle speed to
 // CFL_FACTOR * cellSize / dt. Hitch / fixed-point-overflow insurance neither

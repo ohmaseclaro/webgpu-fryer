@@ -255,7 +255,7 @@ async function main(): Promise<void> {
       });
   };
 
-  renderer.setAnimationLoop(() => {
+  const frame = (): void => {
     controls.update();
     // The controller grants 0-2 fixed steps per frame; each granted step sets
     // the dt uniform and runs the 5-kernel chain via sim.step. main.ts stays
@@ -290,7 +290,15 @@ async function main(): Promise<void> {
         lastRenderMs = renderer.info.render.timestamp;
       });
     }
-  });
+  };
+  renderer.setAnimationLoop(frame);
+
+  if (import.meta.env.DEV) {
+    // Manual frame pump for UAT on browsers whose rAF is suspended (hidden
+    // window — Safari smoke with the desktop Space not displayed). Drives the
+    // exact same frame body the animation loop uses.
+    (window as unknown as Record<string, unknown>).__uatFrame = frame;
+  }
 }
 
 main().catch((err: unknown) => {

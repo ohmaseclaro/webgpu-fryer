@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2026-07-19T23:28:07.331Z"
-last_activity: 2026-07-19
+status: verifying
+stopped_at: Completed 02-04-PLAN.md — Phase 2 complete, ready for verification
+last_updated: "2026-07-20T00:24:13.009Z"
+last_activity: 2026-07-20
 progress:
   total_phases: 4
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 8
-  completed_plans: 7
-  percent: 25
+  completed_plans: 8
+  percent: 50
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-07-19)
 
 Phase: 2 (oil-surface-thermal) — EXECUTING
 Plan: 4 of 4
-Status: Ready to execute
-Last activity: 2026-07-19
+Status: Phase complete — ready for verification
+Last activity: 2026-07-20
 
-Progress: [█████████░] 88%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
@@ -59,6 +59,7 @@ Progress: [█████████░] 88%
 | Phase 02 P01 | 16 min | 2 tasks | 4 files |
 | Phase 02 P02 | 45 min | 2 tasks | 4 files |
 | Phase 02 P03 | 23 min | 2 tasks | 3 files |
+| Phase 02 P04 | 53 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -84,6 +85,9 @@ Recent decisions affecting current work:
 - [Phase 02-02]: Tuned thermal defaults: buoyancy 40, kHeat 6, kCool 6, alpha 1 — sustained Rayleigh-Benard cells 6.5 min at fixed dial, meanT plateau 0.87, plumes cruise 6.4-11.0 vs CFL cap 24 — Strong symmetric BCs + low alpha preserve boundary layers; buoyancy 60 with weak BCs over-mixes (it2 washout); cold soak clean at final set
 - [Phase 02-03]: SSF wall z-order via depth-only basin occluder (renderOrder -1, colorWrite off) — sharing a DepthTexture across two render targets breaks r185's WebGPU backend on resize (destroyed-texture submits) — Same z-order result with zero backend fragility; found via live-UAT resize test
 - [Phase 02-03]: Narrow-range filter constants are radius-relative: depthThreshold 10xR, mu 3xR, blurFilterSize 12 — Splash's own ratios reproduced its tuning in the [0,1] world with no retune; TSL Loop handled the mutable-threshold filter, wgslFn fallback unused — Splash's 6.0/1.8 literals are 10x/3x of its 0.6 particle radius — the rescale is structural (uniform x uniform), not a magic number
+- [Phase 02-04]: Perf gates on multi-pass frames use rAF frame-delta ground truth — renderer.info render pass-sum timestamps overlap on Apple TBDR and overcount multi-pass frames 3-4x (particle single-pass reads honest baseline)
+- [Phase 02-04]: Additive accumulation into r-only float targets requires CustomBlending One/One — THREE.AdditiveBlending SrcAlpha factor is invalid without an alpha channel in the fragment output (Dawn)
+- [Phase 02-04]: Golden look = Beer-Lambert sigmaGold(0.12,0.55,1.6) x density 1 PLUS a golden in-scatter term; refractionStrength 0.05 = Splash's 3 world-rescaled (/64); pmremTexture needs explicit level(0) outside lighting contexts
 
 ### Pending Todos
 
@@ -105,6 +109,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-19T23:28:07.323Z
-Stopped at: Completed 02-03-PLAN.md
+Last session: 2026-07-20T00:24:13.001Z
+Stopped at: Completed 02-04-PLAN.md — Phase 2 complete, ready for verification
 Resume file: None

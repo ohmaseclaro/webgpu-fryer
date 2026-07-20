@@ -13,7 +13,7 @@ Four vertical slices, each ending with something running in the browser. Phase 1
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Fluid Foundation** - WebGPU shell + MLS-MPM particle fluid stable at the measured 60fps budget, with camera, time controls, debug views (completed 2026-07-19)
-- [ ] **Phase 2: Oil Surface & Thermal** - Screen-space oil rendering + spatial temperature field with emergent convection and a live temperature dial
+- [x] **Phase 2: Oil Surface & Thermal** - Screen-space oil rendering + spatial temperature field with emergent convection and a live temperature dial (completed 2026-07-20)
 - [ ] **Phase 3: Objects & Two-Way Coupling** - Rigid bodies, aim-and-throw insertion, emergent splash/float/sink, thermal object interaction
 - [ ] **Phase 4: Bubbling & Object Library** - Moisture-driven vapor bubbling, preset library, custom builder, panel curation and final polish
 
@@ -55,7 +55,7 @@ Plans:
 - [x] 02-01-PLAN.md — Thermal field through the MLS-MPM kernels: heater + surface-cooling BCs, buoyancy, viscosity(T), temperature dial, particle heatmap
 - [x] 02-02-PLAN.md — Temperature slice heatmap + convection tuning pass with behavioral pass criteria (sustained Rayleigh–Bénard cells)
 - [x] 02-03-PLAN.md — SSF front half: depth sprites + narrow-range filter (rescaled constants) behind a live surface/particle toggle
-- [ ] 02-04-PLAN.md — Thickness + golden composite (refraction, Beer–Lambert, Fresnel) + perf gate vs BUDGET.md + Safari smoke + exit UAT
+- [x] 02-04-PLAN.md — Thickness + golden composite (refraction, Beer–Lambert, Fresnel) + perf gate vs BUDGET.md + Safari smoke + exit UAT
 **UI hint**: yes
 
 ### Phase 3: Objects & Two-Way Coupling
@@ -92,6 +92,6 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
-| 2. Oil Surface & Thermal | 3/4 | In Progress|  |
+| 2. Oil Surface & Thermal | 4/4 | Complete   | 2026-07-20 |
 | 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

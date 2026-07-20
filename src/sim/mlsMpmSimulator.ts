@@ -267,6 +267,9 @@ export class MlsMpmSimulator {
   /** Coupling pass 1 (plan 03-02): body mass+momentum+temp → grid atomics.
    * Dispatched between p2g1 and p2g2 (CPU-skipped at activeBodyCount 0). */
   private readonly solidScatterKernel: Kernel;
+  /** Diagnostic-only: decode cell mass after p2g1 into fluidMassGrid before
+   * solidScatter adds body mass. solidGather's Archimedes test reads this. */
+  private readonly snapshotFluidMassKernel: Kernel;
   /** Coupling pass 2 (plan 03-02): mixed grid state → per-body bins.
    * Dispatched after thermalKernel, before g2p (CPU-skipped at 0). */
   private readonly solidGatherKernel: Kernel;
@@ -290,10 +293,12 @@ export class MlsMpmSimulator {
    * presets use a LOW rate = thermal mass, so the cool halo persists). */
   readonly kBodyHeatRateUniform = uniform(0.5);
   /** Submerged-sample test knob: a sample counts as submerged when its
-   * gathered total mass exceeds threshold · relDensity · restDensity (the
-   * body's OWN local mass-density contribution — the plan's literal 1.5·m_s
-   * bound is trivially true because ~19 samples share each cell). 1.2 sits
-   * between body-only (1.0×) and body+fluid (~1.33× for the ρ3 sinker). */
+   * gathered FLUID-ONLY mass (post-p2g1 snapshot, before solidScatter) exceeds
+   * threshold · restDensity. Body self-mass is excluded — combined cell mass
+   * after scatter is contaminated by the body's own floored exchange deposit
+   * (mS ≥ couplingDensityFloor · restDensity) and falsely flags air samples.
+   * Formula unchanged from 638e36e; channel is fluid-only (research intent:
+   * "had fluid mass before scatter"). */
   readonly submergedThresholdUniform = uniform(1.2);
   /** g2p particle-vs-body pushout stiffness, /s per unit penetration (plan
    * 03-02 Task 3): velocity correction along the SDF gradient — the exact
@@ -371,6 +376,9 @@ export class MlsMpmSimulator {
     const cellBuffer = instancedArray(CELL_COUNT, cellStruct);
     const cellBufferFloat = instancedArray(CELL_COUNT, 'vec4'); // decoded velocity + mass
     this.cellBufferFloat = cellBufferFloat;
+    // Fluid-only mass snapshot (post-p2g1, pre-solidScatter). Diagnostic
+    // channel for Archimedes submersion — NOT fed into updateGrid/EOS/exchange.
+    const fluidMassGrid = instancedArray(CELL_COUNT, 'float');
     // Grid temperature, two stages: P2G-decoded (pre heat step) and
     // post-thermal (diffusion + BCs). g2p gathers BOTH for the FLIP delta.
     const gridTempP2G = instancedArray(CELL_COUNT, 'float');
@@ -555,6 +563,19 @@ export class MlsMpmSimulator {
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('p2g1Kernel');
+
+    // --- 2b. snapshotFluidMass (diag-only): freeze fluid mass before body
+    // scatter contaminates the mass channel. solidGather's Archimedes test
+    // reads this; exchange/EOS still use the combined post-scatter mass.
+    this.snapshotFluidMassKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(CELL_COUNT)), () => {
+        Return();
+      });
+      const mass = decodeFixedPoint(atomicLoad(cellBuffer.element(instanceIndex).get('mass')));
+      fluidMassGrid.element(instanceIndex).assign(mass);
+    })()
+      .compute(CELL_COUNT, [WORKGROUP_SIZE, 1, 1])
+      .setName('snapshotFluidMassKernel');
 
     // --- 3. p2g2: density -> EOS pressure + viscous stress scatter --------
     this.p2g2Kernel = Fn(() => {
@@ -1230,6 +1251,8 @@ export class MlsMpmSimulator {
       const weights = bsplineWeights(cellDiff);
 
       const vMixed = vec3(0).toVar('vMixed');
+      // Fluid-only mass from the post-p2g1 snapshot — excludes body self-mass
+      // that solidScatter already deposited into cellBufferFloat.w.
       const gatheredMass = float(0).toVar('gatheredMass');
       const tMixed = float(0).toVar('tMixed');
       Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
@@ -1243,7 +1266,7 @@ export class MlsMpmSimulator {
             const ptr = cellPtrOf(cellX).toConst('ptr');
             const cellData = cellBufferFloat.element(ptr);
             vMixed.addAssign(cellData.xyz.mul(weight));
-            gatheredMass.addAssign(cellData.w.mul(weight));
+            gatheredMass.addAssign(fluidMassGrid.element(ptr).mul(weight));
             tMixed.addAssign(gridTempNew.element(ptr).mul(weight));
           });
         });
@@ -1263,14 +1286,17 @@ export class MlsMpmSimulator {
       atomicAdd(bin.get('angImpZ'), int(ang.z.mul(BODY_TORQUE_SCALE)));
       atomicAdd(bin.get('heat'), int(mS.mul(tMixed.sub(bodyT)).mul(BODY_HEAT_SCALE)));
 
-      // Submerged test: gathered mass above ~restDensity means this sample
-      // sits in fluid-occupied cells (not a stray corner touch). Uses
-      // restDensity alone — couplingDensityFloor is an exchange-mass floor
-      // for light-body momentum delivery (solidSample), NOT a submersion
-      // detector. Multiplying by max(relDensity, floor) post-recalibration
-      // demanded 2.4× rest density for a ρ0.5 floater and kept subRatio=0
-      // while the body floated half-submerged. (03-03 diag snaps this into
-      // the persistent diag channels.)
+      // Submerged test: FLUID-ONLY gathered mass (fluidMassGrid snapshot)
+      // above ~restDensity means this sample sits in fluid-occupied cells.
+      // Must not use cellBufferFloat.w — that channel already includes the
+      // body's own floored exchange mass from solidScatter (mS ≥ floor·ρ0),
+      // which alone can exceed the threshold in air. Uses restDensity alone —
+      // couplingDensityFloor is an exchange-mass floor for light-body
+      // momentum delivery (solidSample), NOT a submersion detector.
+      // Multiplying by max(relDensity, floor) post-recalibration demanded
+      // 2.4× rest density for a ρ0.5 floater and kept subRatio=0 while the
+      // body floated half-submerged. (03-03 diag snaps this into the
+      // persistent diag channels.)
       // Accumulate mSTrue (true physical sample mass), NOT floored mS —
       // bodyMass is un-floored, so mixing the two made subRatio > 1
       // (measured 3.38 for ρ0.5 with floor 2.0 ≈ 4× inflation).
@@ -1576,8 +1602,10 @@ export class MlsMpmSimulator {
 
   /** One sim step at the given dt (seconds). Chain ordering (research
    * Pattern 3 — load-bearing, do not reorder):
-   *   clearGrid → p2g1 → solidScatter → p2g2 → updateGrid → thermalKernel
-   *   → solidGather → g2p (→ rigidIntegrate via stepBodies, from main.ts)
+   *   clearGrid → p2g1 → [snapshotFluidMass] → solidScatter → p2g2 →
+   *   updateGrid → thermalKernel → solidGather → g2p
+   *   (→ rigidIntegrate via stepBodies, from main.ts)
+   * snapshotFluidMass (diag-only) freezes fluid mass before solidScatter;
    * solidScatter MUST precede p2g2 (EOS density must see body mass — the
    * displacement-pressure mechanism); solidGather MUST follow updateGrid +
    * thermalKernel (it reads the mixed post-BC velocities and post-thermal
@@ -1588,7 +1616,10 @@ export class MlsMpmSimulator {
     this.dtUniform.value = dt;
     renderer.compute(this.clearGridKernel);
     renderer.compute(this.p2g1Kernel);
-    if (this.activeBodyCount > 0) renderer.compute(this.solidScatterKernel);
+    if (this.activeBodyCount > 0) {
+      renderer.compute(this.snapshotFluidMassKernel);
+      renderer.compute(this.solidScatterKernel);
+    }
     renderer.compute(this.p2g2Kernel);
     renderer.compute(this.updateGridKernel);
     renderer.compute(this.thermalKernel);

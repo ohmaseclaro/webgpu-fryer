@@ -30,12 +30,22 @@
 | Resize storm (12 rapid changes incl. 1px collapse, 40ms apart) | PASS | recovered to 1280×800, zero errors, no thrash artifacts |
 | Simulation alive after all abuse | PASS | 1500 pumped frames → `[diag]` shows `comHeight` progressing 0.2340→0.2207 (genuine settling), `nanCount=0`, real `maxV` values |
 
+## Device-loss recovery (D6/D7) — VERIFIED
+
+Forced a hard device loss via `renderer.backend.device.destroy()` and observed automatic recovery.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Loss detected | PASS | console: `GPU device lost (destroyed): Device was destroyed.` then `[resilience] fatal: device-lost:destroyed — scheduling recovery` |
+| Automatic recovery, no reload | PASS | app fully rendering golden oil again within the backoff window; GUI, all controls, and HUD intact |
+| No DOM/renderer leak across cycles | PASS | canvas count stable at **5** (1 render canvas + 4 stats-gl HUD panels) across **3 consecutive destroy→recover cycles** — dispose correctly removes the old canvas |
+| Functionality after 3 recoveries | PASS | `__uatSpawnBody` returned `activeBodyCount: 1`; screenshot shows normal render at 310 FPS |
+
 ## Notes
 
 - The D9 gap was discovered *because* this test environment throttles the rendering lifecycle. Before the watchdog, restoring the viewport left the canvas stuck at 1×1 indefinitely (>2s wall clock, and unaffected by manually pumped frames); a synthetic `window.dispatchEvent(new Event('resize'))` fixed it instantly — proving `applyViewport()` was correct and only the *trigger* was missing. The watchdog closes this.
-- Not yet exercised live: **device-loss recovery (D6/D7)**. The dispose/re-boot/backoff path is implemented and compiles, but forcing a real `device.lost` (via `device.destroy()` or sleep/wake) was not performed. Recommend covering this before milestone close.
-- Not yet exercised live: **frame-error escalation (D5)** after 10 consecutive throws — needs an injectable fault to test properly.
+- Still not exercised live: **frame-error escalation (D5)** after 10 consecutive throws — needs an injectable fault to test properly. Lower risk than device loss (the same dispose/re-boot path it escalates into is now proven by the D6/D7 test above).
 
 ## Verdict
 
-The app now survives viewport collapse, restoration, and rapid resize storms with no reload and no permanent breakage, in a deliberately hostile (throttled, occludable) environment. Two paths (device-loss recovery, frame-error escalation) remain implemented-but-unexercised and are tracked above.
+The app survives viewport collapse, restoration, rapid resize storms, **and repeated hard GPU device loss** with no reload, no permanent breakage, and no resource leak — in a deliberately hostile (throttled, occludable) environment. Only the D5 escalation trigger remains unexercised; its recovery path is proven.

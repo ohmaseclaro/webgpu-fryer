@@ -4,13 +4,13 @@ milestone: v1.0
 milestone_name: milestone
 status: executing
 stopped_at: Completed 03-01-PLAN.md
-last_updated: "2026-07-20T01:23:34.981Z"
+last_updated: "2026-07-20T11:43:34.222Z"
 last_activity: 2026-07-20
 progress:
   total_phases: 4
   completed_phases: 2
   total_plans: 13
-  completed_plans: 9
+  completed_plans: 10
   percent: 50
 ---
 
@@ -26,11 +26,11 @@ See: .planning/PROJECT.md (updated 2026-07-19)
 ## Current Position
 
 Phase: 3 (objects-two-way-coupling) — EXECUTING
-Plan: 2 of 5
+Plan: 3 of 5
 Status: Ready to execute
 Last activity: 2026-07-20
 
-Progress: [███████░░░] 69%
+Progress: [████████░░] 77%
 
 ## Performance Metrics
 
@@ -62,6 +62,7 @@ Progress: [███████░░░] 69%
 | Phase 02 P03 | 23 min | 2 tasks | 3 files |
 | Phase 02 P04 | 53 min | 3 tasks | 3 files |
 | Phase 03 P01 | 16 min | 3 tasks | 5 files |
+| Phase 03 P02 | 150 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -91,6 +92,9 @@ Recent decisions affecting current work:
 - [Phase 02-04]: Additive accumulation into r-only float targets requires CustomBlending One/One — THREE.AdditiveBlending SrcAlpha factor is invalid without an alpha channel in the fragment output (Dawn)
 - [Phase 02-04]: Golden look = Beer-Lambert sigmaGold(0.12,0.55,1.6) x density 1 PLUS a golden in-scatter term; refractionStrength 0.05 = Splash's 3 world-rescaled (/64); pmremTexture needs explicit level(0) outside lighting contexts
 - [Phase 03-01]: Body struct field named alive, not active — active is a WGSL reserved keyword and fails CreateShaderModule (tsc/build stay green; only the live browser surfaces it) — Found live in 03-01 UAT; applies to every future TSL struct field
+- [Phase 03-02]: Fluid recalibrated (Option A, coordinator-approved): REST_DENSITY 12 -> 3.0 at 262144 (= spawn-lattice density) — settled pool 2.5 -> ~11 cells; depths >= 14 cells unstable at the fixed budget. Old Phase-1 comHeight/noise baselines superseded; re-baseline in 03-03.
+- [Phase 03-02]: couplingDensityFloor 2.0: light bodies exchange at max(relDensity, floor)*restDensity (true mass keeps gravity/inertia) — the research's hard-BC stiffening fallback in continuous momentum-conserving form; float/sink/bob emerge with zero explicit forces.
+- [Phase 03-02]: Exchange velocities CFL-clamped in the shared solidSample() emitter (overflow guard + grid-representable consistency); pushStiffness 40 — 20 plateaus at ~235 interior particles.
 
 ### Pending Todos
 
@@ -112,6 +116,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T01:23:21.643Z
+Last session: 2026-07-20T11:43:23.240Z
 Stopped at: Completed 03-01-PLAN.md
 Resume file: None

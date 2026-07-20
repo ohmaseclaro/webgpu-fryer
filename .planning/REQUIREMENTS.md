@@ -19,7 +19,7 @@
 - [x] **HEAT-01**: User can adjust oil temperature with a control and the simulation responds immediately, without restart
 - [x] **HEAT-02**: Temperature is a spatial field carried by the fluid — convection currents emerge from heating-element warmth, not scripted motion
 - [x] **HEAT-03**: Oil viscosity and surface motion visibly change with temperature (cold oil is sluggish, hot oil shimmers)
-- [ ] **HEAT-04**: Cold or frozen objects create local cool zones that the fluid carries and mixes away
+- [x] **HEAT-04**: Cold or frozen objects create local cool zones that the fluid carries and mixes away
 - [x] **HEAT-05**: User can toggle a temperature heatmap debug view to see the field directly
 
 ### Objects & Coupling
@@ -101,7 +101,7 @@ Which phases cover which requirements. Updated during roadmap creation.
 | OBJ-02 | Phase 3 | Pending |
 | OBJ-05 | Phase 3 | Complete |
 | OBJ-06 | Phase 3 | Complete |
-| HEAT-04 | Phase 3 | Pending |
+| HEAT-04 | Phase 3 | Complete |
 | BUBL-01 | Phase 4 | Pending |
 | BUBL-02 | Phase 4 | Pending |
 | BUBL-03 | Phase 4 | Pending |

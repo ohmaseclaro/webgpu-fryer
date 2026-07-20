@@ -71,20 +71,24 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * Single clamped viewport authority (D1/D2/D3). Prefers the canvas client
- * box, then documentElement, then window.inner*. `valid` is false when either
- * dimension is < 1 or non-finite — callers must not feed those into WebGPU.
+ * Single clamped viewport authority (D1/D2/D3). Reads the layout viewport
+ * (documentElement, then window.inner*) — NOT the canvas client box, because
+ * renderer.setSize stamps CSS width/height onto the canvas and that would be
+ * circular (a 640×360 boot fallback would forever mask a later real size).
+ * Optional `host` (body / parent) is preferred when it reports a positive box
+ * (embedded panes / flex hosts that are not the full window).
+ * `valid` is false when either dimension is < 1 or non-finite.
  */
-function readViewport(canvas?: HTMLElement | null): {
+function readViewport(host?: HTMLElement | null): {
   w: number;
   h: number;
   valid: boolean;
 } {
   let rawW = 0;
   let rawH = 0;
-  if (canvas) {
-    rawW = canvas.clientWidth;
-    rawH = canvas.clientHeight;
+  if (host) {
+    rawW = host.clientWidth;
+    rawH = host.clientHeight;
   }
   if (!(rawW >= 1 && rawH >= 1)) {
     rawW = document.documentElement.clientWidth || window.innerWidth || 0;
@@ -137,7 +141,7 @@ async function boot(): Promise<Session> {
   };
 
   // Prefer live layout; fall back to a safe non-zero size so init is valid.
-  const bootVp = readViewport(document.documentElement);
+  const bootVp = readViewport(document.body);
   const initW = bootVp.valid ? bootVp.w : BOOT_FALLBACK_W;
   const initH = bootVp.valid ? bootVp.h : BOOT_FALLBACK_H;
 
@@ -342,7 +346,8 @@ async function boot(): Promise<Session> {
   let pendingResize = true; // re-measure once canvas is in the DOM
 
   const applyViewport = (): void => {
-    const vp = readViewport(renderer.domElement);
+    // Body/host size — never the canvas (setSize makes canvas size circular).
+    const vp = readViewport(document.body);
     if (!vp.valid) {
       renderable = false;
       return;

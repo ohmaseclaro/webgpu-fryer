@@ -88,7 +88,13 @@ Plans:
   3. The preset library offers at least one floater, one dense sinker, and one moist/frozen eruptor, each behaving according to its tuned mass, density, size, shape, moisture, and temperature
   4. User can build a custom object from parametric primitives (shape, size, density, moisture, temperature) and throw it, and its behavior matches the chosen parameters
   5. The parameter panel is two-tier (physical controls up front, solver internals collapsed) and the full app holds ~60fps with a clean console through the complete live-UAT pass (temperature sweep, throws, max-bubbling stress)
-**Plans**: TBD
+**Plans**: 4 plans
+
+Plans:
+- [ ] 04-01-PLAN.md — Bubble pool, moisture field, nucleation in solidGather, exact-conservation depletion, advect/pop, bubbleView, lifecycle (BUBL-02/03)
+- [ ] 04-02-PLAN.md — Micro-bubble seeder with structural no-boil cap and zero-cost off path; convection shimmer re-verified (BUBL-01)
+- [ ] 04-03-PLAN.md — Preset library, parametric custom builder (sphere+box), two-tier panel curation (OBJ-03/04, UI-02)
+- [ ] 04-04-PLAN.md — Perf gate (loaded + idle, re-baselined), phase exit live UAT, Safari smoke, parameter manifest
 **UI hint**: yes
 
 ## Progress
@@ -101,4 +107,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
 | 2. Oil Surface & Thermal | 4/4 | Complete    | 2026-07-20 |
 | 3. Objects & Two-Way Coupling | 2/5 | In Progress|  |
-| 4. Bubbling & Object Library | 0/TBD | Not started | - |
+| 4. Bubbling & Object Library | 0/4 | Not started | - |

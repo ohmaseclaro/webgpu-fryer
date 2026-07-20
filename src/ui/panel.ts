@@ -78,6 +78,8 @@ export interface Panel {
     comHeight: number;
     meanT: number;
     maxBodyV: number;
+    /** Slot-0 submergedMass/bodyMass (Archimedes settle check). */
+    subRatio: number;
   };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
@@ -228,12 +230,20 @@ export function createPanel({
   debugFolder.add(thermal.muMax, 'value', 0, 2, 0.05).name('muMax');
 
   // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
-  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0, meanT: 0, maxBodyV: 0 };
+  const diagnostics = {
+    maxV: 0,
+    nanCount: 0,
+    comHeight: 0,
+    meanT: 0,
+    maxBodyV: 0,
+    subRatio: 0,
+  };
   debugFolder.add(diagnostics, 'maxV').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'nanCount').listen().disable();
   debugFolder.add(diagnostics, 'comHeight').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'meanT').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'maxBodyV').decimals(4).listen().disable();
+  debugFolder.add(diagnostics, 'subRatio').decimals(4).listen().disable();
   debugFolder.close();
 
   return { gui, stats, readouts, diagnostics, debugFolder };

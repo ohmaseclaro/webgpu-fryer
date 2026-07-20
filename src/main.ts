@@ -332,8 +332,9 @@ async function main(): Promise<void> {
         panel.diagnostics.comHeight = d.comHeight;
         panel.diagnostics.meanT = d.meanT;
         panel.diagnostics.maxBodyV = d.maxBodyV;
+        panel.diagnostics.subRatio = d.subRatio;
         console.log(
-          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)} maxBodyV=${d.maxBodyV.toFixed(4)}`,
+          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)} maxBodyV=${d.maxBodyV.toFixed(4)} subRatio=${d.subRatio.toFixed(4)}`,
         );
       })
       .finally(() => {

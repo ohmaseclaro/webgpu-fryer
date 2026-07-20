@@ -162,7 +162,8 @@ const DIAG_HEIGHT_SCALE = 4096;
 export interface DiagSample {
   /** Max particle speed in grid units/s. */
   maxV: number;
-  /** Particles whose position/velocity contains NaN — must be 0. */
+  /** Particles whose position/velocity contains NaN — must be 0. Also covers
+   * live-body position/velocity/quaternion (Security Domain / T-03-05). */
   nanCount: number;
   /** Center-of-mass height in normalized [0,1] units — flat trend = no drift. */
   comHeight: number;
@@ -170,6 +171,8 @@ export interface DiagSample {
   meanT: number;
   /** Max live-body speed in grid units/s (03-03 settle evidence; 0 when idle). */
   maxBodyV: number;
+  /** Slot-0 submergedMass / bodyMass (Archimedes check; 0 when slot 0 idle). */
+  subRatio: number;
 }
 
 // Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
@@ -936,6 +939,13 @@ export class MlsMpmSimulator {
       // snapshot semantics as maxV: reduced in diagReduce from the body
       // buffer at sample time. Speed ≤ throwSpeedClamp 90 × 1e4 ≪ i32 max.
       maxBodyV: { type: 'int', atomic: true },
+      // Slot-0 Archimedes channels (plan 03-03): written by rigidIntegrate
+      // BEFORE bins are zeroed, and deliberately NOT cleared by diagClear —
+      // sampleDiagnostics clears then reduces, so these must survive clear
+      // and carry the last-substep snapshot into the readback. Both at
+      // BODY_MASS_SCALE so CPU subRatio = submergedMass / bodyMass.
+      submergedMass: { type: 'int', atomic: true },
+      bodyMass: { type: 'int', atomic: true },
     });
     // Count 2, not 1: r185's WGSLNodeBuilder.isCustomStruct declares a
     // 1-element struct buffer as a bare (unindexable) struct — .element(0)
@@ -987,14 +997,34 @@ export class MlsMpmSimulator {
         int(particle.get('temperature').mul(DIAG_HEIGHT_SCALE).add(0.5)),
       );
 
-      // Max live-body speed: threads 0..MAX_BODIES-1 double as the body
-      // reduction (instantaneous snapshot, consistent with maxV above).
+      // Max live-body speed + body NaN checksum: threads 0..MAX_BODIES-1
+      // double as the body reduction (instantaneous snapshot, consistent
+      // with maxV above). NaN covers position/velocity/quaternion — the
+      // Security Domain / T-03-05 extension (plan 03-03).
       If(instanceIndex.lessThan(uint(MAX_BODIES)), () => {
         const body = this.bodyBuffer.element(instanceIndex);
         If(body.get('alive').equal(int(1)), () => {
+          const bodyPos = body.get('position').toConst('bodyPos');
+          const bodyVel = body.get('velocity').toConst('bodyVel');
+          const bodyQ = body.get('quaternion').toConst('bodyQ');
           atomicMax(
             d.get('maxBodyV'),
-            int(body.get('velocity').length().mul(DIAG_SPEED_SCALE)),
+            int(bodyVel.length().mul(DIAG_SPEED_SCALE)),
+          );
+          const bodyChecksum = bodyPos.x
+            .add(bodyPos.y)
+            .add(bodyPos.z)
+            .add(bodyVel.x)
+            .add(bodyVel.y)
+            .add(bodyVel.z)
+            .add(bodyQ.x)
+            .add(bodyQ.y)
+            .add(bodyQ.z)
+            .add(bodyQ.w)
+            .toConst('bodyChecksum');
+          atomicAdd(
+            d.get('nanCount'),
+            select(bodyChecksum.notEqual(bodyChecksum), int(1), int(0)),
           );
         });
       });
@@ -1040,6 +1070,13 @@ export class MlsMpmSimulator {
       b.get('alive').assign(int(0));
       b.get('invMass').assign(0); // 0 while inactive (struct contract)
       zeroBins(instanceIndex);
+      // Slot-0: clear the persistent Archimedes snap (rigidIntegrate is
+      // skipped at activeBodyCount 0, so it can't do this itself).
+      If(instanceIndex.equal(uint(0)), () => {
+        const d = diagBuffer.element(0);
+        atomicStore(d.get('submergedMass'), 0);
+        atomicStore(d.get('bodyMass'), 0);
+      });
     })()
       .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
       .setName('clearBodiesKernel');
@@ -1221,7 +1258,7 @@ export class MlsMpmSimulator {
       // Submerged test: gathered total mass beyond the body's OWN local
       // density contribution (coupled density · restDensity) means fluid
       // shares the sample's cells. Threshold is the submergedThreshold knob
-      // (03-03 tunes it; nothing consumes submergedMass this plan — diag).
+      // (03-03 diag snaps this into the persistent diag channels).
       If(
         gatheredMass.greaterThan(
           max(b.get('relDensity'), this.couplingDensityFloorUniform)
@@ -1245,6 +1282,13 @@ export class MlsMpmSimulator {
       });
       const b = this.bodyBuffer.element(instanceIndex);
       If(b.get('alive').equal(int(0)), () => {
+        // Slot-0 idle: zero the persistent Archimedes snap so a despawned
+        // floater doesn't leave a stale subRatio in the [diag] stream.
+        If(instanceIndex.equal(uint(0)), () => {
+          const d = diagBuffer.element(0);
+          atomicStore(d.get('submergedMass'), 0);
+          atomicStore(d.get('bodyMass'), 0);
+        });
         Return();
       });
 
@@ -1356,6 +1400,19 @@ export class MlsMpmSimulator {
       b.get('quaternion').assign(q);
       b.get('omega').assign(omega);
 
+      // Slot-0 submergedMass snapshot BEFORE bins are zeroed (plan 03-03
+      // Archimedes channel). Written into the diag buffer's persistent
+      // fields (diagClear does not touch them) so the next throttled
+      // readback can form subRatio = submergedMass / bodyMass.
+      If(instanceIndex.equal(uint(0)), () => {
+        const d = diagBuffer.element(0);
+        atomicStore(d.get('submergedMass'), atomicLoad(bin.get('submergedMass')));
+        atomicStore(
+          d.get('bodyMass'),
+          int(float(1).div(b.get('invMass')).mul(BODY_MASS_SCALE).add(0.5)),
+        );
+      });
+
       // Bins consumed this substep — zero them for the next gather.
       zeroBins(instanceIndex);
     })()
@@ -1440,12 +1497,17 @@ export class MlsMpmSimulator {
   /** Decode a getArrayBufferAsync readback of diagAttribute (i32 layout). */
   decodeDiagnostics(buffer: ArrayBuffer): DiagSample {
     const ints = new Int32Array(buffer);
+    const submergedMass = ints[5] / BODY_MASS_SCALE;
+    const bodyMass = ints[6] / BODY_MASS_SCALE;
     return {
       maxV: ints[0] / DIAG_SPEED_SCALE,
       nanCount: ints[1],
       comHeight: ints[2] / DIAG_HEIGHT_SCALE / this.numParticles,
       meanT: ints[3] / DIAG_HEIGHT_SCALE / this.numParticles,
       maxBodyV: ints[4] / DIAG_SPEED_SCALE,
+      // Archimedes ratio (OBJ-06): at rest ≈ relDensity for a floater.
+      // 0 when slot 0 is idle / bodyMass unset (avoids Inf in the log).
+      subRatio: bodyMass > 0 ? submergedMass / bodyMass : 0,
     };
   }
 

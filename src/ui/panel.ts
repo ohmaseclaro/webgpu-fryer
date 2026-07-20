@@ -31,7 +31,16 @@ export interface PanelOptions {
   /** Rigid-body drop actions (plan 03-01): fixed spawn above the oil. */
   objects: { dropFloater: () => void; dropSinker: () => void };
   /** Rigid tunables (knob discipline — every non-physical constant a knob). */
-  rigid: { throwSpeedClamp: { value: number }; restitution: { value: number } };
+  rigid: {
+    throwSpeedClamp: { value: number };
+    restitution: { value: number };
+    /** Reserve fluid drag on bodies — DEFAULT 0 (mixing already is drag). */
+    kBodyDrag: { value: number };
+    /** Body heat-uptake rate (HEAT-04). */
+    kBodyHeatRate: { value: number };
+    /** Submerged-sample mass-ratio threshold (03-03 diag knob). */
+    submergedThreshold: { value: number };
+  };
   /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
   surface: {
     initialMode: 'surface' | 'particles';
@@ -59,7 +68,13 @@ export interface Panel {
   readouts: { simMs: number; particles: number };
   /** Diagnostics mirror (Debug folder read-only fields) fed by the throttled
    * GPU readback in main.ts. */
-  diagnostics: { maxV: number; nanCount: number; comHeight: number; meanT: number };
+  diagnostics: {
+    maxV: number;
+    nanCount: number;
+    comHeight: number;
+    meanT: number;
+    maxBodyV: number;
+  };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
 }
@@ -147,9 +162,12 @@ export function createPanel({
 
   const debugFolder = gui.addFolder('Debug');
 
-  // Rigid-body tunables (03-01).
+  // Rigid-body tunables (03-01 + 03-02 coupling knobs).
   debugFolder.add(rigid.throwSpeedClamp, 'value', 10, 150, 1).name('throwSpeedClamp');
   debugFolder.add(rigid.restitution, 'value', 0, 1, 0.01).name('restitution');
+  debugFolder.add(rigid.kBodyDrag, 'value', 0, 5, 0.05).name('kBodyDrag');
+  debugFolder.add(rigid.kBodyHeatRate, 'value', 0, 5, 0.05).name('kBodyHeatRate');
+  debugFolder.add(rigid.submergedThreshold, 'value', 1, 3, 0.05).name('submergedThreshold');
 
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)
@@ -204,11 +222,12 @@ export function createPanel({
   debugFolder.add(thermal.muMax, 'value', 0, 2, 0.05).name('muMax');
 
   // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
-  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0, meanT: 0 };
+  const diagnostics = { maxV: 0, nanCount: 0, comHeight: 0, meanT: 0, maxBodyV: 0 };
   debugFolder.add(diagnostics, 'maxV').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'nanCount').listen().disable();
   debugFolder.add(diagnostics, 'comHeight').decimals(4).listen().disable();
   debugFolder.add(diagnostics, 'meanT').decimals(4).listen().disable();
+  debugFolder.add(diagnostics, 'maxBodyV').decimals(4).listen().disable();
   debugFolder.close();
 
   return { gui, stats, readouts, diagnostics, debugFolder };

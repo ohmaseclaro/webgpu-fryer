@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
-import { TimeControl } from './controls/timeControl';
+import { DT, TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
 import { createBodyView } from './render/bodyView';
 import { FluidSurface } from './render/fluidSurface';
@@ -194,6 +194,9 @@ async function main(): Promise<void> {
     rigid: {
       throwSpeedClamp: sim.throwSpeedClampUniform,
       restitution: sim.restitutionUniform,
+      kBodyDrag: sim.kBodyDragUniform,
+      kBodyHeatRate: sim.kBodyHeatRateUniform,
+      submergedThreshold: sim.submergedThresholdUniform,
     },
     surface: {
       initialMode: renderMode.mode,
@@ -326,8 +329,9 @@ async function main(): Promise<void> {
         panel.diagnostics.nanCount = d.nanCount;
         panel.diagnostics.comHeight = d.comHeight;
         panel.diagnostics.meanT = d.meanT;
+        panel.diagnostics.maxBodyV = d.maxBodyV;
         console.log(
-          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)}`,
+          `[diag] maxV=${d.maxV.toFixed(4)} nanCount=${d.nanCount} comHeight=${d.comHeight.toFixed(4)} meanT=${d.meanT.toFixed(4)} maxBodyV=${d.maxBodyV.toFixed(4)}`,
         );
       })
       .finally(() => {
@@ -335,23 +339,24 @@ async function main(): Promise<void> {
       });
   };
 
+  // One granted fixed step: the full chain via sim.step (clearGrid → p2g1 →
+  // solidScatter → p2g2 → updateGrid → thermal → solidGather → g2p), then
+  // rigidIntegrate last. Rigid bodies integrate inside granted fixed steps
+  // only — pause/slow-mo/single-step apply to bodies for free. Zero-cost
+  // idle path (research Pitfall 6): with activeBodyCount === 0 no coupling/
+  // rigid kernel is dispatched AT ALL (CPU branches), so zero-body sim-ms
+  // stays exactly at the Phase 2 baseline. main.ts stays the sole caller of
+  // sim.step/stepBodies (research responsibility map).
+  const simStep = (dt: number): void => {
+    sim.step(renderer, dt);
+    if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
+  };
+
   const frame = (): void => {
     controls.update();
-    // The controller grants 0-2 fixed steps per frame; each granted step sets
-    // the dt uniform and runs the full chain via sim.step (clearGrid → p2g1 →
-    // solidScatter → p2g2 → updateGrid → thermal → solidGather → g2p), then
-    // stepBodies dispatches rigidIntegrate last. main.ts stays the sole
-    // caller of sim.step/stepBodies (research responsibility map).
+    // The controller grants 0-2 fixed steps per frame.
     const cpuSimStart = performance.now();
-    timeControl.update((dt) => {
-      sim.step(renderer, dt);
-      // Rigid bodies integrate inside granted fixed steps only, after g2p —
-      // pause/slow-mo/single-step apply to bodies for free. Zero-cost idle
-      // path (research Pitfall 6): with activeBodyCount === 0 the rigid
-      // kernel is not dispatched AT ALL (CPU branch), so zero-body sim-ms
-      // stays exactly at the Phase 2 baseline.
-      if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
-    });
+    timeControl.update(simStep);
     if (!hasTimestampQuery) {
       // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
       panel.readouts.simMs = performance.now() - cpuSimStart;
@@ -388,6 +393,16 @@ async function main(): Promise<void> {
     // window — Safari smoke with the desktop Space not displayed). Drives the
     // exact same frame body the animation loop uses.
     (window as unknown as Record<string, unknown>).__uatFrame = frame;
+    // Deterministic paused stepping (03-02 determinism spot-check): run N
+    // exact fixed steps through the SAME simStep the controller grants.
+    // Paused-only so it never races the live loop.
+    (window as unknown as Record<string, unknown>).__uatStep = (n = 1) => {
+      if (!timeControl.paused) return 'not paused';
+      for (let i = 0; i < n; i++) simStep(DT);
+      return n;
+    };
+    // Direct simulator access for ad-hoc UAT (diag kernel dispatch etc.).
+    (window as unknown as Record<string, unknown>).__uatSim = sim;
   }
 }
 

@@ -31,7 +31,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { qMul, rotateByQuat, sdfLocal } from './sdf';
+import { qMul, quatConjugate, rotateByQuat, sdfLocal } from './sdf';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TslNode = any;
@@ -101,6 +101,23 @@ export const MAX_BODIES = 8;
 const BODY_LATTICE = 16;
 const SAMPLES_PER_BODY = BODY_LATTICE * BODY_LATTICE * BODY_LATTICE; // 4096
 
+// Body-bin fixed-point scales (research Pitfall 3 — Phase 1's overflow bug,
+// coupling edition; the arithmetic is documented, not vibes):
+// - impulse: worst per-sample |m_s·Δv| ≈ 1.9 · 48 ≈ 91 (m_s ≤ ~1.9 for the
+//   ρ3 sinker at 262k particles; |ṽ − v_s| ≤ 2·cflMax = 48 since BOTH the
+//   scattered v_s and the mixed grid velocity live under the CFL cap 24).
+//   Σ over ~2100 live samples ≈ 1.9e5; ×1e3 = 1.9e8 → ~11× i32 headroom.
+// - torque: lever arms ≤ ~8 grid units → per-sample ≤ 91·8 ≈ 730,
+//   Σ ≈ 1.5e6; ×1e2 = 1.5e8 → similar headroom.
+// - heat: |ΔT| ≤ 1.05 → Σ ≈ 2100·1.9·1.05 ≈ 4.2e3; ×1e3 = 4.2e6 → huge.
+// - submergedMass: Σ m_s = body mass ≤ ~4.1e3; ×1e3 = 4.1e6 → huge.
+// Verified by the determinism spot-check (integer atomics keep identical
+// runs bit-identical; run-to-run divergence = overflow).
+const BODY_IMPULSE_SCALE = 1e3;
+const BODY_TORQUE_SCALE = 1e2;
+const BODY_HEAT_SCALE = 1e3;
+const BODY_MASS_SCALE = 1e3;
+
 /** CPU-side spawn parameters (research Pattern 2). Mass/inertia are computed
  * HERE analytically and cross to the GPU as uniforms — never a buffer upload. */
 export interface BodySpawnOptions {
@@ -137,6 +154,8 @@ export interface DiagSample {
   comHeight: number;
   /** Mean particle temperature, normalized [0,1] ≡ 20–200 °C (HEAT-01 evidence). */
   meanT: number;
+  /** Max live-body speed in grid units/s (03-03 settle evidence; 0 when idle). */
+  maxBodyV: number;
 }
 
 // Spawn region (FIXED at every particle count — research Pattern 2 / Pitfall 2):
@@ -231,6 +250,9 @@ export class MlsMpmSimulator {
   /** Coupling pass 1 (plan 03-02): body mass+momentum+temp → grid atomics.
    * Dispatched between p2g1 and p2g2 (CPU-skipped at activeBodyCount 0). */
   private readonly solidScatterKernel: Kernel;
+  /** Coupling pass 2 (plan 03-02): mixed grid state → per-body bins.
+   * Dispatched after thermalKernel, before g2p (CPU-skipped at 0). */
+  private readonly solidGatherKernel: Kernel;
   /** Uniform mirror of activeBodyCount (bounds the g2p pushout loop, 03-02). */
   readonly activeBodyCountUniform = uniform(0, 'int');
 
@@ -242,6 +264,20 @@ export class MlsMpmSimulator {
   /** Rigid-contact restitution (basin walls now; body-body in 03-02). Bounce
    * belongs to rigid contacts ONLY — the fluid exchange is inelastic mixing. */
   readonly restitutionUniform = uniform(0.15);
+  /** Reserve body drag, /s — DEFAULT 0: the mass-weighted mixing already IS
+   * the drag. This is the PITFALLS #8-sanctioned stability reserve, only
+   * turned if the 03-03 settle gates demand it. */
+  readonly kBodyDragUniform = uniform(0);
+  /** Body heat-uptake rate, /s (HEAT-04): T_body relaxes toward the gathered
+   * fluid temperature at this rate. Modest default; tuned in 03-03 (frozen
+   * presets use a LOW rate = thermal mass, so the cool halo persists). */
+  readonly kBodyHeatRateUniform = uniform(0.5);
+  /** Submerged-sample test knob: a sample counts as submerged when its
+   * gathered total mass exceeds threshold · relDensity · restDensity (the
+   * body's OWN local mass-density contribution — the plan's literal 1.5·m_s
+   * bound is trivially true because ~19 samples share each cell). 1.2 sits
+   * between body-only (1.0×) and body+fluid (~1.33× for the ρ3 sinker). */
+  readonly submergedThresholdUniform = uniform(1.2);
 
   private readonly spawnSlotUniform = uniform(0, 'int');
   private readonly spawnPosUniform = uniform(new THREE.Vector3());
@@ -303,9 +339,64 @@ export class MlsMpmSimulator {
     const gridTempNew = instancedArray(CELL_COUNT, 'float');
     this.gridTempNew = gridTempNew;
 
+    // --- Rigid-body state + bins buffers (plan 03-01) ---------------------
+    //
+    // UNIT CONVENTION (research Pitfall 2 — stated here, at the interface,
+    // and binding on every body/coupling kernel):
+    //   - positions normalized [0,1]
+    //   - ALL velocities grid-units/s
+    //   - lever arms grid units (r = (x − pos)·GRID_SIZE)
+    //   - ω rad/s against grid-unit arms
+    //   - gravity −96 grid-units/s² everywhere
+    //   - divide by GRID_SIZE exactly once, at position advection.
+    const bodyStruct = struct({
+      position: { type: 'vec3' }, // normalized [0,1], center of mass
+      quaternion: { type: 'vec4' }, // body→world rotation, xyzw
+      velocity: { type: 'vec3' }, // GRID-UNITS/s — same convention as particles
+      omega: { type: 'vec3' }, // rad/s, world frame
+      invMass: { type: 'float' }, // 1/mass in fluid-particle-mass units; 0 while inactive
+      invInertiaLocal: { type: 'vec3' }, // diagonal local-frame inverse inertia
+      shapeType: { type: 'int' }, // 0 sphere, 1 box (2 capsule, 3 cylinder — Phase 4)
+      shapeParams: { type: 'vec4' }, // radius / half-extents, normalized units
+      relDensity: { type: 'float' }, // ρ_body/ρ_oil — the float/sink dial
+      temperature: { type: 'float' }, // normalized [0,1], same scale as fluid T
+      // Field named `alive`, not `active` — `active` is a RESERVED KEYWORD
+      // in WGSL and fails shader-module creation (found live in 03-01 UAT).
+      alive: { type: 'int' }, // 0 = free slot
+    });
+    this.bodyBuffer = instancedArray(MAX_BODIES, bodyStruct);
+
+    // Per-body coupling bins: 8 atomic i32 channels (fixed-point encoded
+    // with their own scales — see BODY_*_SCALE arithmetic above).
+    const binsStruct = struct({
+      impulseX: { type: 'int', atomic: true },
+      impulseY: { type: 'int', atomic: true },
+      impulseZ: { type: 'int', atomic: true },
+      angImpX: { type: 'int', atomic: true },
+      angImpY: { type: 'int', atomic: true },
+      angImpZ: { type: 'int', atomic: true },
+      heat: { type: 'int', atomic: true },
+      submergedMass: { type: 'int', atomic: true },
+    });
+    this.binsBuffer = instancedArray(MAX_BODIES, binsStruct);
+
+    const zeroBins = (slot: Kernel): void => {
+      const bin = this.binsBuffer.element(slot);
+      atomicStore(bin.get('impulseX'), 0);
+      atomicStore(bin.get('impulseY'), 0);
+      atomicStore(bin.get('impulseZ'), 0);
+      atomicStore(bin.get('angImpX'), 0);
+      atomicStore(bin.get('angImpY'), 0);
+      atomicStore(bin.get('angImpZ'), 0);
+      atomicStore(bin.get('heat'), 0);
+      atomicStore(bin.get('submergedMass'), 0);
+    };
+
     // WebGPU only has int atomics: encode floats as fixed-point i32.
     const encodeFixedPoint = (f32: Kernel) => int(f32.mul(FIXED_POINT_MULTIPLIER));
     const decodeFixedPoint = (i32: Kernel) => float(i32).div(FIXED_POINT_MULTIPLIER);
+    // Body-bin decode at the channel's own scale (see BODY_*_SCALE).
+    const decodeBin = (i32: Kernel, scale: number): Kernel => float(i32).div(scale);
 
     const cellPtrOf = (cellX: Kernel) =>
       cellX.x
@@ -764,6 +855,10 @@ export class MlsMpmSimulator {
       // T ∈ [0,1.05]: 262144 × 4096 × 1.05 ≈ 1.13e9 < i32 max (same scale
       // argument as heightSum).
       tempSum: { type: 'int', atomic: true },
+      // Max live-body speed (plan 03-02, settle evidence for 03-03) — same
+      // snapshot semantics as maxV: reduced in diagReduce from the body
+      // buffer at sample time. Speed ≤ throwSpeedClamp 90 × 1e4 ≪ i32 max.
+      maxBodyV: { type: 'int', atomic: true },
     });
     // Count 2, not 1: r185's WGSLNodeBuilder.isCustomStruct declares a
     // 1-element struct buffer as a bare (unindexable) struct — .element(0)
@@ -781,6 +876,7 @@ export class MlsMpmSimulator {
       atomicStore(d.get('nanCount'), 0);
       atomicStore(d.get('heightSum'), 0);
       atomicStore(d.get('tempSum'), 0);
+      atomicStore(d.get('maxBodyV'), 0);
     })()
       .compute(1, [1, 1, 1])
       .setName('diagClearKernel');
@@ -813,62 +909,25 @@ export class MlsMpmSimulator {
         d.get('tempSum'),
         int(particle.get('temperature').mul(DIAG_HEIGHT_SCALE).add(0.5)),
       );
+
+      // Max live-body speed: threads 0..MAX_BODIES-1 double as the body
+      // reduction (instantaneous snapshot, consistent with maxV above).
+      If(instanceIndex.lessThan(uint(MAX_BODIES)), () => {
+        const body = this.bodyBuffer.element(instanceIndex);
+        If(body.get('alive').equal(int(1)), () => {
+          atomicMax(
+            d.get('maxBodyV'),
+            int(body.get('velocity').length().mul(DIAG_SPEED_SCALE)),
+          );
+        });
+      });
     })()
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('diagReduceKernel');
 
-    // --- Rigid bodies (plan 03-01): state + bins + spawn/clear ------------
-    //
-    // UNIT CONVENTION (research Pitfall 2 — stated here, at the interface,
-    // and binding on every body/coupling kernel):
-    //   - positions normalized [0,1]
-    //   - ALL velocities grid-units/s
-    //   - lever arms grid units (r = (x − pos)·GRID_SIZE)
-    //   - ω rad/s against grid-unit arms
-    //   - gravity −96 grid-units/s² everywhere
-    //   - divide by GRID_SIZE exactly once, at position advection.
-    const bodyStruct = struct({
-      position: { type: 'vec3' }, // normalized [0,1], center of mass
-      quaternion: { type: 'vec4' }, // body→world rotation, xyzw
-      velocity: { type: 'vec3' }, // GRID-UNITS/s — same convention as particles
-      omega: { type: 'vec3' }, // rad/s, world frame
-      invMass: { type: 'float' }, // 1/mass in fluid-particle-mass units; 0 while inactive
-      invInertiaLocal: { type: 'vec3' }, // diagonal local-frame inverse inertia
-      shapeType: { type: 'int' }, // 0 sphere, 1 box (2 capsule, 3 cylinder — Phase 4)
-      shapeParams: { type: 'vec4' }, // radius / half-extents, normalized units
-      relDensity: { type: 'float' }, // ρ_body/ρ_oil — the float/sink dial
-      temperature: { type: 'float' }, // normalized [0,1], same scale as fluid T
-      // Field named `alive`, not `active` — `active` is a RESERVED KEYWORD
-      // in WGSL and fails shader-module creation (found live in 03-01 UAT).
-      alive: { type: 'int' }, // 0 = free slot
-    });
-    this.bodyBuffer = instancedArray(MAX_BODIES, bodyStruct);
-
-    // Per-body coupling bins: 8 atomic i32 channels (fixed-point encoded with
-    // their own scales — Pitfall 3; the scatter/gather writers land in 03-02).
-    const binsStruct = struct({
-      impulseX: { type: 'int', atomic: true },
-      impulseY: { type: 'int', atomic: true },
-      impulseZ: { type: 'int', atomic: true },
-      angImpX: { type: 'int', atomic: true },
-      angImpY: { type: 'int', atomic: true },
-      angImpZ: { type: 'int', atomic: true },
-      heat: { type: 'int', atomic: true },
-      submergedMass: { type: 'int', atomic: true },
-    });
-    this.binsBuffer = instancedArray(MAX_BODIES, binsStruct);
-
-    const zeroBins = (slot: Kernel): void => {
-      const bin = this.binsBuffer.element(slot);
-      atomicStore(bin.get('impulseX'), 0);
-      atomicStore(bin.get('impulseY'), 0);
-      atomicStore(bin.get('impulseZ'), 0);
-      atomicStore(bin.get('angImpX'), 0);
-      atomicStore(bin.get('angImpY'), 0);
-      atomicStore(bin.get('angImpZ'), 0);
-      atomicStore(bin.get('heat'), 0);
-      atomicStore(bin.get('submergedMass'), 0);
-    };
+    // --- Rigid bodies: spawn/clear kernels (plan 03-01) -------------------
+    // (Buffers are created near the top of the constructor — the diag
+    // reduction, g2p pushout, and coupling kernels all read them.)
 
     // Spawn: 1 thread reads the spawn uniforms and writes EXACTLY that slot
     // (+ zeroes its bins). GPU-resident state discipline — the initKernel
@@ -923,7 +982,10 @@ export class MlsMpmSimulator {
     // and it IS the HEAT-04 cool-halo mechanism (Pattern 5): a cold body
     // drags nearby tCell toward 0, reducing Boussinesq lift → descending
     // cold plume via the existing convection, no thermalKernel change.
-    this.solidScatterKernel = Fn(() => {
+    // Shared per-sample prologue for solidScatter AND solidGather — one
+    // emitter so the gather references EXACTLY the scattered v_s (the
+    // exchange is equal-opposite by construction, research Pitfall 1).
+    const solidSample = () => {
       const bodyIdx = int(instanceIndex).div(int(SAMPLES_PER_BODY)).toConst('bodyIdx');
       const s = int(instanceIndex).mod(int(SAMPLES_PER_BODY)).toConst('s');
       const b = this.bodyBuffer.element(bodyIdx);
@@ -972,7 +1034,7 @@ export class MlsMpmSimulator {
       const rGrid = xWorld.sub(b.get('position')).mul(GRID_SIZE).toConst('rGrid');
       const vSample = b.get('velocity').add(cross(b.get('omega'), rGrid)).toVar('vSample');
 
-      // CFL clamp on the SCATTERED sample velocity — load-bearing twice over:
+      // CFL clamp on the sample velocity — load-bearing twice over:
       // (1) i32 overflow guard on the shared cell atomics (the plan-01-04 bug,
       //     body edition): interior body cells carry mass ≈ relDensity·
       //     restDensity ≈ 36 for the ρ3 sinker at 262k particles, so momentum
@@ -984,8 +1046,6 @@ export class MlsMpmSimulator {
       //     velocity space (research Pitfall 4: imparted splash SPEED
       //     saturates at the CFL cap; splash MASS keeps scaling with body
       //     momentum, re-deposited every substep while the body is fast).
-      // solidGather references the SAME clamped v_s, keeping the exchange
-      // equal-opposite through the shared nodes.
       const cflMaxSpeed = float(this.cflFactorUniform).div(this.dtUniform).toConst('cflMaxSpeed');
       const vLen = vSample.length().toConst('vLen');
       If(vLen.greaterThan(cflMaxSpeed), () => {
@@ -993,6 +1053,11 @@ export class MlsMpmSimulator {
       });
 
       const bodyT = b.get('temperature').toConst('bodyT');
+      return { b, bodyIdx, mS, xWorld, rGrid, vSample, bodyT };
+    };
+
+    this.solidScatterKernel = Fn(() => {
+      const { mS, xWorld, vSample, bodyT } = solidSample();
 
       // EXACTLY p2g1's 3×3×3 scatter into the existing cellBuffer atomics
       // (bsplineWeights / encodeFixedPoint / cellPtrOf reused verbatim).
@@ -1024,10 +1089,77 @@ export class MlsMpmSimulator {
       .compute(MAX_BODIES * SAMPLES_PER_BODY, [WORKGROUP_SIZE, 1, 1])
       .setName('solidScatterKernel');
 
-    // --- rigidIntegrate (plan 03-01: ballistic subset) --------------------
-    // 1 workgroup, MAX_BODIES threads. This plan integrates gravity, the
-    // speed clamp, quaternion rotation, and basin contact; the coupling-bin
-    // decode (impulse/angImp/heat) slots in at the marked point in 03-02.
+    // --- solidGather (plan 03-02): grid → body reaction, the two-way close -
+    // After thermalKernel (reads the post-BC mixed velocities and the
+    // post-thermal temperature), before g2p. Gathers the mixed node state at
+    // each live sample and accumulates the exact reaction to what
+    // solidScatter deposited — momentum is conserved through the shared
+    // nodes, same substep, by construction. Drag, displacement reaction,
+    // buoyancy, float/sink, and bob all EMERGE from this exchange — no
+    // hand-coded forces anywhere (research anti-pattern list).
+    this.solidGatherKernel = Fn(() => {
+      const { b, bodyIdx, mS, xWorld, rGrid, vSample, bodyT } = solidSample();
+
+      // g2p's 3×3×3 B-spline gather over the decoded grid (velocity + mass)
+      // and the post-thermal temperature field.
+      const gridPosition = xWorld.mul(GRID_SIZE).toVar();
+      const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
+      const cellDiff = gridPosition.fract().sub(0.5).toConst('cellDiff');
+      const weights = bsplineWeights(cellDiff);
+
+      const vMixed = vec3(0).toVar('vMixed');
+      const gatheredMass = float(0).toVar('gatheredMass');
+      const tMixed = float(0).toVar('tMixed');
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const ptr = cellPtrOf(cellX).toConst('ptr');
+            const cellData = cellBufferFloat.element(ptr);
+            vMixed.addAssign(cellData.xyz.mul(weight));
+            gatheredMass.addAssign(cellData.w.mul(weight));
+            tMixed.addAssign(gridTempNew.element(ptr).mul(weight));
+          });
+        });
+      });
+
+      // Reaction bins (fixed-point; scales + headroom documented at the
+      // BODY_*_SCALE constants). Impulse references the SAME clamped v_s the
+      // scatter deposited — equal-opposite through the shared nodes.
+      const bin = this.binsBuffer.element(bodyIdx);
+      const dImp = vMixed.sub(vSample).mul(mS).toConst('dImp');
+      atomicAdd(bin.get('impulseX'), int(dImp.x.mul(BODY_IMPULSE_SCALE)));
+      atomicAdd(bin.get('impulseY'), int(dImp.y.mul(BODY_IMPULSE_SCALE)));
+      atomicAdd(bin.get('impulseZ'), int(dImp.z.mul(BODY_IMPULSE_SCALE)));
+      const ang = cross(rGrid, dImp).toConst('ang');
+      atomicAdd(bin.get('angImpX'), int(ang.x.mul(BODY_TORQUE_SCALE)));
+      atomicAdd(bin.get('angImpY'), int(ang.y.mul(BODY_TORQUE_SCALE)));
+      atomicAdd(bin.get('angImpZ'), int(ang.z.mul(BODY_TORQUE_SCALE)));
+      atomicAdd(bin.get('heat'), int(mS.mul(tMixed.sub(bodyT)).mul(BODY_HEAT_SCALE)));
+
+      // Submerged test: gathered total mass beyond the body's OWN local
+      // density contribution (relDensity·restDensity) means fluid shares the
+      // sample's cells. Threshold is the submergedThreshold knob (03-03
+      // tunes it; nothing consumes submergedMass this plan — diag evidence).
+      If(
+        gatheredMass.greaterThan(
+          b.get('relDensity').mul(this.submergedThresholdUniform).mul(this.restDensityUniform),
+        ),
+        () => {
+          atomicAdd(bin.get('submergedMass'), int(mS.mul(BODY_MASS_SCALE)));
+        },
+      );
+    })()
+      .compute(MAX_BODIES * SAMPLES_PER_BODY, [WORKGROUP_SIZE, 1, 1])
+      .setName('solidGatherKernel');
+
+    // --- rigidIntegrate (03-01 ballistic + 03-02 coupling-bin decode) -----
+    // 1 workgroup, MAX_BODIES threads: bins decode → gravity → reserve drag
+    // → speed clamp → basin contact → advection → quaternion.
     this.rigidIntegrateKernel = Fn(() => {
       If(instanceIndex.greaterThanEqual(uint(MAX_BODIES)), () => {
         Return();
@@ -1039,17 +1171,60 @@ export class MlsMpmSimulator {
 
       const v = b.get('velocity').toVar('v');
       const pos = b.get('position').toVar('pos');
-      const omega = b.get('omega').toConst('omega');
+      const omega = b.get('omega').toVar('omega');
+      const q = b.get('quaternion').toVar('q');
 
-      // 03-02 SLOT: decode the coupling bins HERE, before gravity —
-      //   v += decodeImpulse(bins) · invMass
-      //   ω += (R·diag(invInertiaLocal)·Rᵀ) · decodeAngImp(bins)
-      //   T_body += decodeHeat(bins) · kBodyHeatRate · invMass · dt
-      // — then atomicStore all 8 bins to 0 at the end of this kernel.
+      // Coupling-bin decode (plan 03-02) — BEFORE gravity. The bins hold
+      // this substep's Σ m_s·(ṽ − v_s) reaction gathered through the shared
+      // grid nodes; impulse·invMass closes the two-way exchange. There is NO
+      // explicit buoyancy or drag force on bodies ANYWHERE — buoyancy IS the
+      // EOS pressure gradient reading the scattered body mass (adding a term
+      // would double-count it), drag IS the mass-weighted node mixing
+      // (research anti-pattern list; code-review invariant).
+      const bin = this.binsBuffer.element(instanceIndex);
+      const impulse = vec3(
+        decodeBin(atomicLoad(bin.get('impulseX')), BODY_IMPULSE_SCALE),
+        decodeBin(atomicLoad(bin.get('impulseY')), BODY_IMPULSE_SCALE),
+        decodeBin(atomicLoad(bin.get('impulseZ')), BODY_IMPULSE_SCALE),
+      ).toConst('impulse');
+      v.addAssign(impulse.mul(b.get('invMass')));
+
+      // ω += I_w⁻¹·angImp with I_w⁻¹ = R·diag(invInertiaLocal)·Rᵀ, applied
+      // as rotate-to-local → scale → rotate-to-world (the same operator as
+      // the 9-term mat3 built from q, with fewer nodes). The gyroscopic term
+      // (ω × I·ω) is DELIBERATELY dropped — the standard real-time
+      // simplification: explicitly integrating it injects energy for
+      // non-spherical inertia, so dropping it removes an energy-injection
+      // vector (research Pattern 3).
+      const angImp = vec3(
+        decodeBin(atomicLoad(bin.get('angImpX')), BODY_TORQUE_SCALE),
+        decodeBin(atomicLoad(bin.get('angImpY')), BODY_TORQUE_SCALE),
+        decodeBin(atomicLoad(bin.get('angImpZ')), BODY_TORQUE_SCALE),
+      ).toConst('angImp');
+      const angLocal = rotateByQuat(quatConjugate(q), angImp);
+      omega.addAssign(rotateByQuat(q, angLocal.mul(b.get('invInertiaLocal'))));
+
+      // Body heat uptake (HEAT-04): heat bin = Σ m_s·(T̃ − T_body), so
+      // heat·invMass is the mass-normalized gathered ΔT; relax at
+      // kBodyHeatRate (GUI knob — frozen presets use a LOW rate).
+      const heat = decodeBin(atomicLoad(bin.get('heat')), BODY_HEAT_SCALE).toConst('heat');
+      b.get('temperature').assign(
+        clamp(
+          b
+            .get('temperature')
+            .add(heat.mul(this.kBodyHeatRateUniform).mul(b.get('invMass')).mul(this.dtUniform)),
+          0.0,
+          1.05,
+        ),
+      );
 
       // Gravity: the SAME uniform the particles use (−96 grid-units/s²
       // — one gravity constant everywhere, Pitfall 2).
       v.addAssign(this.gravityUniform.mul(this.dtUniform));
+
+      // Reserve drag — DEFAULT 0 (see kBodyDragUniform): the mixing already
+      // IS the drag; this knob exists only as the sanctioned stability valve.
+      v.mulAssign(float(1).sub(this.kBodyDragUniform.mul(this.dtUniform)));
 
       // Body speed clamp (throwSpeedClamp — see the uniform's derivation).
       const speed = v.length().toConst('speed');
@@ -1095,12 +1270,15 @@ export class MlsMpmSimulator {
 
       // Quaternion: q' = normalize(q + 0.5·dt·qMul((ω,0), q)). Unit init at
       // spawn + normalize every step = the NaN-drift guard (Security Domain).
-      const q = b.get('quaternion').toVar('q');
       q.assign(normalize(q.add(qMul(vec4(omega, 0), q).mul(this.dtUniform).mul(0.5))));
 
       b.get('position').assign(pos);
       b.get('velocity').assign(v);
       b.get('quaternion').assign(q);
+      b.get('omega').assign(omega);
+
+      // Bins consumed this substep — zero them for the next gather.
+      zeroBins(instanceIndex);
     })()
       .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
       .setName('rigidIntegrateKernel');
@@ -1188,6 +1366,7 @@ export class MlsMpmSimulator {
       nanCount: ints[1],
       comHeight: ints[2] / DIAG_HEIGHT_SCALE / this.numParticles,
       meanT: ints[3] / DIAG_HEIGHT_SCALE / this.numParticles,
+      maxBodyV: ints[4] / DIAG_SPEED_SCALE,
     };
   }
 
@@ -1243,11 +1422,13 @@ export class MlsMpmSimulator {
   /** One sim step at the given dt (seconds). Chain ordering (research
    * Pattern 3 — load-bearing, do not reorder):
    *   clearGrid → p2g1 → solidScatter → p2g2 → updateGrid → thermalKernel
-   *   → g2p (→ rigidIntegrate via stepBodies, dispatched by main.ts)
+   *   → solidGather → g2p (→ rigidIntegrate via stepBodies, from main.ts)
    * solidScatter MUST precede p2g2 (EOS density must see body mass — the
-   * displacement-pressure mechanism). updateGrid is UNTOUCHED: its mass
-   * normalization IS the momentum-conserving coupling. Coupling dispatches
-   * are CPU-skipped at activeBodyCount 0 (zero-cost idle, Pitfall 6). */
+   * displacement-pressure mechanism); solidGather MUST follow updateGrid +
+   * thermalKernel (it reads the mixed post-BC velocities and post-thermal
+   * temps). updateGrid is UNTOUCHED: its mass normalization IS the
+   * momentum-conserving coupling. Coupling dispatches are CPU-skipped at
+   * activeBodyCount 0 (zero-cost idle, Pitfall 6). */
   step(renderer: THREE.WebGPURenderer, dt: number): void {
     this.dtUniform.value = dt;
     renderer.compute(this.clearGridKernel);
@@ -1256,6 +1437,7 @@ export class MlsMpmSimulator {
     renderer.compute(this.p2g2Kernel);
     renderer.compute(this.updateGridKernel);
     renderer.compute(this.thermalKernel);
+    if (this.activeBodyCount > 0) renderer.compute(this.solidGatherKernel);
     renderer.compute(this.g2pKernel);
   }
 }

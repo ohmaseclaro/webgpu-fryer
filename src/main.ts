@@ -331,7 +331,7 @@ async function boot(): Promise<Session> {
       restitution: sim.restitutionUniform,
       kBodyDrag: sim.kBodyDragUniform,
       kBodyHeatRate: sim.kBodyHeatRateUniform,
-      submergedThreshold: sim.submergedThresholdUniform,
+      oilSurfaceY: sim.oilSurfaceYUniform,
       pushStiffness: sim.pushStiffnessUniform,
       couplingDensityFloor: sim.couplingDensityFloorUniform,
     },

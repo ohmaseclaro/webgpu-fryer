@@ -43,8 +43,8 @@ export interface PanelOptions {
     kBodyDrag: { value: number };
     /** Body heat-uptake rate (HEAT-04). */
     kBodyHeatRate: { value: number };
-    /** Submerged-sample mass-ratio threshold (03-03 diag knob). */
-    submergedThreshold: { value: number };
+    /** Flat oil-surface Y for Archimedes subRatio diag (normalized). */
+    oilSurfaceY: { value: number };
     /** g2p particle-vs-body pushout stiffness (Task 3 penetration guard). */
     pushStiffness: { value: number };
     /** Coupling-density floor for light bodies (0 = pure mass-weighted). */
@@ -180,7 +180,7 @@ export function createPanel({
   debugFolder.add(rigid.restitution, 'value', 0, 1, 0.01).name('restitution');
   debugFolder.add(rigid.kBodyDrag, 'value', 0, 5, 0.05).name('kBodyDrag');
   debugFolder.add(rigid.kBodyHeatRate, 'value', 0, 5, 0.05).name('kBodyHeatRate');
-  debugFolder.add(rigid.submergedThreshold, 'value', 1, 3, 0.05).name('submergedThreshold');
+  debugFolder.add(rigid.oilSurfaceY, 'value', 0, 0.5, 0.001).name('oilSurfaceY');
   debugFolder.add(rigid.pushStiffness, 'value', 0, 60, 1).name('pushStiffness');
   debugFolder.add(rigid.couplingDensityFloor, 'value', 0, 4, 0.1).name('couplingDensityFloor');
 

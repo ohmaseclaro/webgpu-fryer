@@ -71,7 +71,7 @@ Plans:
 **Plans**: 5 plans
 
 Plans:
-- [ ] 03-01-PLAN.md — Rigid-body foundation: SDF module, body/bins buffers, spawn/clear kernels, ballistic 6-DOF integrate, instanced rendering into sceneRT, drop buttons, zero-cost idle path
+- [x] 03-01-PLAN.md — Rigid-body foundation: SDF module, body/bins buffers, spawn/clear kernels, ballistic 6-DOF integrate, instanced rendering into sceneRT, drop buttons, zero-cost idle path
 - [ ] 03-02-PLAN.md — Two-way coupling: solidScatter (mass/momentum/temp) → solidGather + impulse bins → rigidIntegrate apply + g2p body pushout; emergent splash/float/sink
 - [ ] 03-03-PLAN.md — Settle-stability gates (body diag, recorded floor, Archimedes ratio, escalation protocol) + HEAT-04 cold-ingot test
 - [ ] 03-04-PLAN.md — Box shape + torque/tumbling + body-body contact + perf gate (8-body loaded ≤13.33ms AND zero-body idle == Phase 2 baseline)
@@ -100,5 +100,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
 | 2. Oil Surface & Thermal | 4/4 | Complete    | 2026-07-20 |
-| 3. Objects & Two-Way Coupling | 0/TBD | Not started | - |
+| 3. Objects & Two-Way Coupling | 1/5 | In Progress|  |
 | 4. Bubbling & Object Library | 0/TBD | Not started | - |

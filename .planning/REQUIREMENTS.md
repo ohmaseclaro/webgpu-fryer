@@ -28,8 +28,8 @@
 - [ ] **OBJ-02**: User sees a trajectory preview arc while aiming a throw
 - [ ] **OBJ-03**: User can pick from a preset object library with tuned mass, density, size, shape, moisture, and initial temperature — including at least one floater, one dense sinker, and one moist/frozen eruptor
 - [ ] **OBJ-04**: User can build a custom object from parametric primitives (shape, size, density, moisture, temperature)
-- [ ] **OBJ-05**: Object entry produces splash and waves that scale with entry velocity, angle, and mass (two-way coupling)
-- [ ] **OBJ-06**: Objects float or sink according to density and interact continuously with the oil while immersed (bobbing, displacement, drag)
+- [x] **OBJ-05**: Object entry produces splash and waves that scale with entry velocity, angle, and mass (two-way coupling)
+- [x] **OBJ-06**: Objects float or sink according to density and interact continuously with the oil while immersed (bobbing, displacement, drag)
 
 ### Bubbling
 
@@ -99,8 +99,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | REND-02 | Phase 2 | Complete |
 | OBJ-01 | Phase 3 | Pending |
 | OBJ-02 | Phase 3 | Pending |
-| OBJ-05 | Phase 3 | Pending |
-| OBJ-06 | Phase 3 | Pending |
+| OBJ-05 | Phase 3 | Complete |
+| OBJ-06 | Phase 3 | Complete |
 | HEAT-04 | Phase 3 | Pending |
 | BUBL-01 | Phase 4 | Pending |
 | BUBL-02 | Phase 4 | Pending |

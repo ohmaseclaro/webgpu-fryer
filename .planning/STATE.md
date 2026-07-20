@@ -2,15 +2,15 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: ready_to_plan
-stopped_at: Phase 2 complete (4/4) — ready to discuss Phase 3
-last_updated: 2026-07-20T00:33:19.855Z
+status: executing
+stopped_at: Completed 03-01-PLAN.md
+last_updated: "2026-07-20T01:23:34.981Z"
 last_activity: 2026-07-20
 progress:
   total_phases: 4
   completed_phases: 2
-  total_plans: 8
-  completed_plans: 8
+  total_plans: 13
+  completed_plans: 9
   percent: 50
 ---
 
@@ -21,16 +21,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-19)
 
 **Core value:** The oil's behavior emerges naturally from real physical simulation — heating, convection, bubbling, splashing, buoyancy, and wave propagation are all simulated, never canned.
-**Current focus:** Phase 3 — objects & two way coupling
+**Current focus:** Phase 3 — objects-two-way-coupling
 
 ## Current Position
 
-Phase: 3
-Plan: Not started
-Status: Ready to plan
+Phase: 3 (objects-two-way-coupling) — EXECUTING
+Plan: 2 of 5
+Status: Ready to execute
 Last activity: 2026-07-20
 
-Progress: [██████████] 100%
+Progress: [███████░░░] 69%
 
 ## Performance Metrics
 
@@ -61,6 +61,7 @@ Progress: [██████████] 100%
 | Phase 02 P02 | 45 min | 2 tasks | 4 files |
 | Phase 02 P03 | 23 min | 2 tasks | 3 files |
 | Phase 02 P04 | 53 min | 3 tasks | 3 files |
+| Phase 03 P01 | 16 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -89,6 +90,7 @@ Recent decisions affecting current work:
 - [Phase 02-04]: Perf gates on multi-pass frames use rAF frame-delta ground truth — renderer.info render pass-sum timestamps overlap on Apple TBDR and overcount multi-pass frames 3-4x (particle single-pass reads honest baseline)
 - [Phase 02-04]: Additive accumulation into r-only float targets requires CustomBlending One/One — THREE.AdditiveBlending SrcAlpha factor is invalid without an alpha channel in the fragment output (Dawn)
 - [Phase 02-04]: Golden look = Beer-Lambert sigmaGold(0.12,0.55,1.6) x density 1 PLUS a golden in-scatter term; refractionStrength 0.05 = Splash's 3 world-rescaled (/64); pmremTexture needs explicit level(0) outside lighting contexts
+- [Phase 03-01]: Body struct field named alive, not active — active is a WGSL reserved keyword and fails CreateShaderModule (tsc/build stay green; only the live browser surfaces it) — Found live in 03-01 UAT; applies to every future TSL struct field
 
 ### Pending Todos
 
@@ -110,6 +112,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-07-20T00:24:13.001Z
-Stopped at: Completed 02-04-PLAN.md — Phase 2 complete, ready for verification
+Last session: 2026-07-20T01:23:21.643Z
+Stopped at: Completed 03-01-PLAN.md
 Resume file: None

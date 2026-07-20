@@ -15,7 +15,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Fluid Foundation** - WebGPU shell + MLS-MPM particle fluid stable at the measured 60fps budget, with camera, time controls, debug views (completed 2026-07-19)
 - [x] **Phase 2: Oil Surface & Thermal** - Screen-space oil rendering + spatial temperature field with emergent convection and a live temperature dial (completed 2026-07-20)
 - [x] **Phase 3: Objects & Two-Way Coupling** - Rigid bodies, aim-and-throw insertion, emergent splash/float/sink, thermal object interaction (completed 2026-07-20)
-- [ ] **Phase 4: Bubbling & Object Library** - Moisture-driven vapor bubbling, preset library, custom builder, panel curation and final polish
+- [x] **Phase 4: Bubbling & Object Library** - Moisture-driven vapor bubbling, preset library, custom builder, panel curation and final polish (completed 2026-07-20)
 
 ## Phase Details
 
@@ -91,10 +91,10 @@ Plans:
 **Plans**: 4 plans
 
 Plans:
-- [ ] 04-01-PLAN.md — Bubble pool, moisture field, nucleation in solidGather, exact-conservation depletion, advect/pop, bubbleView, lifecycle (BUBL-02/03)
-- [ ] 04-02-PLAN.md — Micro-bubble seeder with structural no-boil cap and zero-cost off path; convection shimmer re-verified (BUBL-01)
-- [ ] 04-03-PLAN.md — Preset library, parametric custom builder (sphere+box), two-tier panel curation (OBJ-03/04, UI-02)
-- [ ] 04-04-PLAN.md — Perf gate (loaded + idle, re-baselined), phase exit live UAT, Safari smoke, parameter manifest
+- [x] 04-01-PLAN.md — Bubble pool, moisture field, nucleation in solidGather, exact-conservation depletion, advect/pop, bubbleView, lifecycle (BUBL-02/03)
+- [x] 04-02-PLAN.md — Micro-bubble seeder with structural no-boil cap and zero-cost off path; convection shimmer re-verified (BUBL-01)
+- [x] 04-03-PLAN.md — Preset library, parametric custom builder (sphere+box), two-tier panel curation (OBJ-03/04, UI-02)
+- [x] 04-04-PLAN.md — Perf gate (loaded + idle, re-baselined), phase exit live UAT, Safari smoke, parameter manifest
 **UI hint**: yes
 
 ## Progress
@@ -107,4 +107,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
 | 2. Oil Surface & Thermal | 4/4 | Complete    | 2026-07-20 |
 | 3. Objects & Two-Way Coupling | 5/5 | Complete    | 2026-07-20 |
-| 4. Bubbling & Object Library | 0/4 | Not started | - |
+| 4. Bubbling & Object Library | 5/4 | Complete    | 2026-07-20 |

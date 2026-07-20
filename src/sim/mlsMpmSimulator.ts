@@ -116,10 +116,18 @@ export const MAX_BODIES = 8;
  * compile-time constant — never a GUI knob (threat T-04-01). Split into a
  * micro region [0, MICRO_POOL) and an object region [MICRO_POOL, MAX): clean
  * oil can never boil no matter how the rate knob is set; eruption can never
- * be starved by shimmer. This plan writes only the object region. */
+ * be starved by shimmer. Object emission writes [MICRO_POOL, MAX); the
+ * micro seeder (04-02) writes only [0, MICRO_POOL). */
 export const MAX_BUBBLES = 4096;
 const MICRO_POOL = 256;
 const OBJECT_POOL = MAX_BUBBLES - MICRO_POOL;
+/** Micro-bubble seeder thread count (plan 04-02 / Pattern 4). Far cheaper
+ * than a branch in the 262144-cell thermalKernel, and CPU-skippable at rate 0. */
+const MICRO_SEED_THREADS = 1024;
+/** Micro-bubble radius, normalized (~0.3 cell) — sparkle, not boil. */
+const MICRO_RADIUS = 0.3 / GRID_SIZE;
+/** Micro-bubble lifetime, seconds — short so shimmer does not accumulate. */
+const MICRO_LIFE = 1.5;
 
 /** Solid-sample lattice per body (research Pattern 3): a fixed 16³ lattice
  * over the body's local AABB. 8 bodies × 4096 = 32768 threads per coupling
@@ -343,10 +351,13 @@ export class MlsMpmSimulator {
   /** Ring counters: [0]=micro region, [1]=object region. Count 2, not 1
    * (r185 1-element struct buffer is unindexable — same constraint as diag). */
   readonly bubbleCounters: Kernel;
-  /** Advect + free-surface pop. The only new compute pass for bubbling;
-   * emission rides solidGather (zero new dispatches). Public so main.ts can
-   * grace-timer-gate the dispatch (Pattern 6). */
+  /** Advect + free-surface pop. Object emission rides solidGather; micro
+   * emission is microBubbleSeedKernel. Public so main.ts can grace-timer-
+   * gate the dispatch (Pattern 6). */
   readonly bubbleAdvectKernel: Kernel;
+  /** 1024-thread heater-band seeder writing only the micro pool region
+   * (plan 04-02 / BUBL-01). CPU-skipped when microBubbleRateUniform === 0. */
+  readonly microBubbleSeedKernel: Kernel;
   /** Zero every slot's life + both counters + frame seed. */
   readonly clearBubblesKernel: Kernel;
 
@@ -370,9 +381,13 @@ export class MlsMpmSimulator {
   /** Per-step hash seed — MANDATORY: hash(instanceIndex) alone is fixed per
    * thread and would emit from the same lattice points forever. */
   readonly frameSeedUniform = uniform(0, 'int');
-  /** Stub for plan 04-02 micro-bubble seeder. Default 0 → zero-cost skip
-   * path treats micro emission as off (Pattern 6). */
-  readonly microBubbleRateUniform = uniform(0);
+  /** Micro-bubble nucleation rate, bubbles/second/thread (plan 04-02).
+   * Conservative default (~20/s when gates pass → well under MICRO_POOL).
+   * Set to 0 for a genuine zero-cost CPU skip (Pitfall 7). Debug only. */
+  readonly microBubbleRateUniform = uniform(0.02);
+  /** Micro nucleation temperature gate, normalized T. Default = tBoil
+   * (0.444 ≡ 100 °C) so cold oil produces no shimmer. Debug only. */
+  readonly microTempThresholdUniform = uniform(0.444);
 
   private readonly spawnSlotUniform = uniform(0, 'int');
   private readonly spawnPosUniform = uniform(new THREE.Vector3());
@@ -1696,6 +1711,58 @@ export class MlsMpmSimulator {
     })()
       .compute(MAX_BUBBLES, [WORKGROUP_SIZE, 1, 1])
       .setName('bubbleAdvectKernel');
+
+    // --- microBubbleSeed (plan 04-02 / Pattern 4): faint heater-band shimmer --
+    // NOT a branch in thermalKernel (Pitfall 7): 1024 threads, CPU-skipped at
+    // rate 0. Allocates ONLY into the micro region via counter 0 — structural
+    // cap so clean oil can never become a rolling boil (BUBL-01 / T-04-07).
+    this.microBubbleSeedKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(MICRO_SEED_THREADS)), () => {
+        Return();
+      });
+
+      // Hash → random interior cell on the heater floor (y = WALL_CELLS).
+      // frameSeed is mandatory: without it every thread would always hit the
+      // same cell forever (same pitfall as object nucleation).
+      const microSeed = instanceIndex.add(uint(this.frameSeedUniform)).toConst('microSeed');
+      const interior = float(GRID_SIZE - 2 * WALL_CELLS);
+      const ix = int(hash(microSeed).mul(interior)).add(int(WALL_CELLS));
+      const iz = int(hash(microSeed.add(uint(7919))).mul(interior)).add(int(WALL_CELLS));
+      const iy = int(WALL_CELLS);
+      const microCell = ix
+        .mul(int(GRID_SIZE * GRID_SIZE))
+        .add(iy.mul(int(GRID_SIZE)))
+        .add(iz)
+        .toConst('microCell');
+
+      const microMass = cellBufferFloat.element(microCell).w.toConst('microMass');
+      const microTemp = gridTempNew.element(microCell).toConst('microTemp');
+
+      // Nucleate only in oil that is actually hot (mass present + above
+      // boiling-analogue threshold). Cold oil → identically zero shimmer.
+      If(
+        microMass.greaterThan(0).and(microTemp.greaterThan(this.microTempThresholdUniform)),
+        () => {
+          // Per-second rate × dt so catch-up frames and slow-mo stay correct
+          // (Pitfall 2). Separate hash salt from the cell pick so the gate
+          // is not correlated with which cell was chosen.
+          const microP = this.microBubbleRateUniform.mul(this.dtUniform).toConst('microP');
+          If(hash(microSeed.add(uint(1337))).lessThan(microP), () => {
+            // Counter 0, base 0, size MICRO_POOL — index is always in [0, 256).
+            const slot = allocBubble(0, 0, MICRO_POOL);
+            const bub = this.bubbleBuffer.element(slot);
+            // Cell-center position in normalized [0,1] world.
+            bub.get('position').assign(
+              vec3(float(ix), float(iy), float(iz)).add(0.5).div(GRID_SIZE),
+            );
+            bub.get('radius').assign(float(MICRO_RADIUS));
+            bub.get('life').assign(float(MICRO_LIFE));
+          });
+        },
+      );
+    })()
+      .compute(MICRO_SEED_THREADS, [WORKGROUP_SIZE, 1, 1])
+      .setName('microBubbleSeedKernel');
 
     // Clear: every bubble slot free + both counters + frame seed zeroed
     // (determinism spot-check must not regress — Pattern 9).

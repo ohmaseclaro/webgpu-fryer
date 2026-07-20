@@ -67,9 +67,9 @@ export interface PanelOptions {
     /** Coupling-density floor for light bodies (0 = pure mass-weighted). */
     couplingDensityFloor: { value: number };
   };
-  /** Bubble tunables (plan 04-01) — Debug folder only. Per D-01 there is NO
-   * user-facing bubbling dial; bubbling is an output of temperature + object
-   * moisture. */
+  /** Bubble tunables (plan 04-01/04-02) — Debug folder only. Per D-01 there
+   * is NO user-facing bubbling dial; bubbling is an output of temperature +
+   * object moisture. microRate/microTempThreshold are Debug tuning knobs. */
   bubbles: {
     emissionRate: { value: number };
     tBoil: { value: number };
@@ -77,6 +77,8 @@ export interface PanelOptions {
     bubbleLife: { value: number };
     riseSpeed: { value: number };
     moisturePerBubble: { value: number };
+    microRate: { value: number };
+    microTempThreshold: { value: number };
   };
   /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
   surface: {
@@ -308,7 +310,7 @@ export function createPanel({
   debugFolder.add(thermal.viscosityColdRatio, 'value', 1, 40, 1).name('viscosityColdRatio');
   debugFolder.add(thermal.muMax, 'value', 0, 2, 0.05).name('muMax');
 
-  // Bubbles (plan 04-01) — Debug only. No user-facing bubbling dial (D-01).
+  // Bubbles (plan 04-01/04-02) — Debug only. No user-facing bubbling dial (D-01).
   // riseSpeed max 24 = tunneling bound (Pitfall 3): above that a bubble
   // moves >0.4 cell/step and can skip the free-surface pop band.
   const bubblesFolder = debugFolder.addFolder('Bubbles');
@@ -320,6 +322,11 @@ export function createPanel({
   bubblesFolder
     .add(bubbles.moisturePerBubble, 'value', 0.0001, 0.01, 0.0001)
     .name('moisturePerBubble');
+  // Micro-bubble shimmer (BUBL-01) — structural cap is MICRO_POOL, not these.
+  bubblesFolder.add(bubbles.microRate, 'value', 0, 0.5, 0.005).name('microRate');
+  bubblesFolder
+    .add(bubbles.microTempThreshold, 'value', 0, 1, 0.001)
+    .name('microTempThreshold');
 
   // SIM-03 diagnostics mirror — read-only, fed by the ~2/s GPU readback.
   const diagnostics = {

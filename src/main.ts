@@ -423,6 +423,8 @@ async function boot(): Promise<Session> {
       bubbleLife: sim.bubbleLifeUniform,
       riseSpeed: sim.bubbleRiseUniform,
       moisturePerBubble: sim.moisturePerBubbleUniform,
+      microRate: sim.microBubbleRateUniform,
+      microTempThreshold: sim.microTempThresholdUniform,
     },
     surface: {
       initialMode: renderMode.mode,
@@ -660,13 +662,19 @@ async function boot(): Promise<Session> {
     if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
 
     // Pattern 6: emission possible ⇒ refresh grace window; dispatch advect
-    // only while bubbles could still be alive. No readback. Plan 04-02 adds
-    // `|| sim.microBubbleRateUniform.value > 0` to emissionPossible.
+    // only while bubbles could still be alive. No readback.
+    // Micro seeder (04-02): genuine CPU skip when rate === 0 — the kernel is
+    // not dispatched at all (Pitfall 7). microRate > 0 also keeps the grace
+    // timer alive so bubbleAdvect runs while shimmer particles can exist.
     const now = performance.now();
-    const emissionPossible =
-      sim.activeBodyCount > 0 || sim.microBubbleRateUniform.value > 0;
+    const microRate = sim.microBubbleRateUniform.value as number;
+    const emissionPossible = sim.activeBodyCount > 0 || microRate > 0;
     if (emissionPossible) {
+      // Grace covers object bubbleLife (2 s) which is ≥ micro life (1.5 s).
       bubblesLiveUntil = now + (sim.bubbleLifeUniform.value as number) * 1000;
+    }
+    if (microRate > 0) {
+      renderer.compute(sim.microBubbleSeedKernel);
     }
     const bubblesLive = now < bubblesLiveUntil;
     bubbleView.visible = bubblesLive;

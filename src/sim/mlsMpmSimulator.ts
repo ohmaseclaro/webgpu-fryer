@@ -10,6 +10,7 @@ import {
   atomicMax,
   atomicStore,
   clamp,
+  cross,
   float,
   hash,
   instanceIndex,
@@ -30,7 +31,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { qMul } from './sdf';
+import { qMul, rotateByQuat, sdfLocal } from './sdf';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TslNode = any;
@@ -93,6 +94,12 @@ const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
 /** Hard cap on rigid bodies (threat T-03-01: pre-allocated buffers, slot
  * recycling — spawn is O(1), throw spam can never allocate). */
 export const MAX_BODIES = 8;
+
+/** Solid-sample lattice per body (research Pattern 3): a fixed 16³ lattice
+ * over the body's local AABB. 8 bodies × 4096 = 32768 threads per coupling
+ * pass — smaller than any p2g pass (threat T-03-04: bounded dispatch). */
+const BODY_LATTICE = 16;
+const SAMPLES_PER_BODY = BODY_LATTICE * BODY_LATTICE * BODY_LATTICE; // 4096
 
 /** CPU-side spawn parameters (research Pattern 2). Mass/inertia are computed
  * HERE analytically and cross to the GPU as uniforms — never a buffer upload. */
@@ -221,6 +228,9 @@ export class MlsMpmSimulator {
   activeBodyCount = 0;
 
   private readonly rigidIntegrateKernel: Kernel;
+  /** Coupling pass 1 (plan 03-02): body mass+momentum+temp → grid atomics.
+   * Dispatched between p2g1 and p2g2 (CPU-skipped at activeBodyCount 0). */
+  private readonly solidScatterKernel: Kernel;
   /** Uniform mirror of activeBodyCount (bounds the g2p pushout loop, 03-02). */
   readonly activeBodyCountUniform = uniform(0, 'int');
 
@@ -898,6 +908,122 @@ export class MlsMpmSimulator {
       .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
       .setName('clearBodiesKernel');
 
+    // --- solidScatter (plan 03-02): body → grid, the one-way half ---------
+    // Thread → (body b, sample s): a fixed 16³ lattice over the body's local
+    // AABB; samples outside the shape SDF Return early (a sphere keeps ~52%
+    // of the lattice ≈ 2100 live samples). MUST dispatch between p2g1 and
+    // p2g2 so the EOS density read sees body mass — that IS the displacement-
+    // pressure mechanism and the sole source of emergent buoyancy (NEVER add
+    // an explicit buoyancy force on bodies anywhere: it would double-count
+    // the pressure gradient — research anti-pattern, code-review invariant).
+    //
+    // The temp scatter is NOT optional (research Pattern 3): once body mass
+    // enters the mass channel, updateGrid's tempSum/mass would read
+    // spuriously cold near any body without the matching temperature-mass —
+    // and it IS the HEAT-04 cool-halo mechanism (Pattern 5): a cold body
+    // drags nearby tCell toward 0, reducing Boussinesq lift → descending
+    // cold plume via the existing convection, no thermalKernel change.
+    this.solidScatterKernel = Fn(() => {
+      const bodyIdx = int(instanceIndex).div(int(SAMPLES_PER_BODY)).toConst('bodyIdx');
+      const s = int(instanceIndex).mod(int(SAMPLES_PER_BODY)).toConst('s');
+      const b = this.bodyBuffer.element(bodyIdx);
+      If(b.get('alive').equal(int(0)), () => {
+        Return();
+      });
+
+      // Local AABB half-extents: sphere → vec3(r); box → half-extents.
+      const sp = b.get('shapeParams').toConst('sp');
+      const shapeType = b.get('shapeType').toConst('shapeType');
+      const half = select(shapeType.equal(int(0)), vec3(sp.x), sp.xyz).toConst('half');
+
+      // Lattice cell (si, sj, sk) in [0,16)³; sample at the cell center.
+      const si = s.mod(int(BODY_LATTICE));
+      const sj = s.div(int(BODY_LATTICE)).mod(int(BODY_LATTICE));
+      const sk = s.div(int(BODY_LATTICE * BODY_LATTICE));
+      const pLocal = vec3(float(si), float(sj), float(sk))
+        .add(0.5)
+        .div(BODY_LATTICE)
+        .mul(half.mul(2))
+        .sub(half)
+        .toConst('pLocal');
+      If(sdfLocal(shapeType, sp, pLocal).greaterThanEqual(0), () => {
+        Return();
+      });
+
+      // Sample mass m_s = relDensity · restDensity · V_aabb_cells / 4096
+      // (V in grid-cell units) — density-consistent with the fluid: summed
+      // over live samples this reproduces relDensity·restDensity·V_shape,
+      // i.e. interior body cells carry mass ≈ relDensity·restDensity, the
+      // same scale as fluid cells at rest (restDensity per cell).
+      const halfCells = half.mul(GRID_SIZE).toConst('halfCells');
+      const vAabbCells = halfCells.x.mul(halfCells.y).mul(halfCells.z).mul(8).toConst('vAabbCells');
+      const mS = b
+        .get('relDensity')
+        .mul(this.restDensityUniform)
+        .mul(vAabbCells)
+        .div(SAMPLES_PER_BODY)
+        .toConst('mS');
+
+      const xWorld = b
+        .get('position')
+        .add(rotateByQuat(b.get('quaternion'), pLocal))
+        .toConst('xWorld');
+      // Lever arm in GRID units (unit convention at the body struct).
+      const rGrid = xWorld.sub(b.get('position')).mul(GRID_SIZE).toConst('rGrid');
+      const vSample = b.get('velocity').add(cross(b.get('omega'), rGrid)).toVar('vSample');
+
+      // CFL clamp on the SCATTERED sample velocity — load-bearing twice over:
+      // (1) i32 overflow guard on the shared cell atomics (the plan-01-04 bug,
+      //     body edition): interior body cells carry mass ≈ relDensity·
+      //     restDensity ≈ 36 for the ρ3 sinker at 262k particles, so momentum
+      //     at raw drop-entry speed (~74 gu/s) encodes to 36·74·1e6 ≈ 2.7e9 >
+      //     i32 max 2.1e9 — a sign-flip kick. Clamped at cflMax (24 gu/s):
+      //     (36 body + 12 fluid)·24·1e6 ≈ 1.2e9, ~1.9× headroom.
+      // (2) consistency: grid velocities above the CFL cap cannot survive
+      //     g2p's clamp anyway — the exchange lives in grid-representable
+      //     velocity space (research Pitfall 4: imparted splash SPEED
+      //     saturates at the CFL cap; splash MASS keeps scaling with body
+      //     momentum, re-deposited every substep while the body is fast).
+      // solidGather references the SAME clamped v_s, keeping the exchange
+      // equal-opposite through the shared nodes.
+      const cflMaxSpeed = float(this.cflFactorUniform).div(this.dtUniform).toConst('cflMaxSpeed');
+      const vLen = vSample.length().toConst('vLen');
+      If(vLen.greaterThan(cflMaxSpeed), () => {
+        vSample.mulAssign(cflMaxSpeed.div(vLen));
+      });
+
+      const bodyT = b.get('temperature').toConst('bodyT');
+
+      // EXACTLY p2g1's 3×3×3 scatter into the existing cellBuffer atomics
+      // (bsplineWeights / encodeFixedPoint / cellPtrOf reused verbatim).
+      const gridPosition = xWorld.mul(GRID_SIZE).toVar();
+      const cellIndex = ivec3(gridPosition).sub(1).toConst('cellIndex');
+      const cellDiff = gridPosition.fract().sub(0.5).toConst('cellDiff');
+      const weights = bsplineWeights(cellDiff);
+
+      Loop({ start: 0, end: 3, type: 'int', name: 'gx', condition: '<' }, ({ gx }: Kernel) => {
+        Loop({ start: 0, end: 3, type: 'int', name: 'gy', condition: '<' }, ({ gy }: Kernel) => {
+          Loop({ start: 0, end: 3, type: 'int', name: 'gz', condition: '<' }, ({ gz }: Kernel) => {
+            const weight = weights
+              .element(gx)
+              .x.mul(weights.element(gy).y)
+              .mul(weights.element(gz).z);
+            const cellX = cellIndex.add(ivec3(gx, gy, gz)).toConst();
+            const cell = cellBuffer.element(cellPtrOf(cellX));
+            const massContrib = weight.mul(mS).toConst('massContrib');
+
+            atomicAdd(cell.get('x'), encodeFixedPoint(massContrib.mul(vSample.x)));
+            atomicAdd(cell.get('y'), encodeFixedPoint(massContrib.mul(vSample.y)));
+            atomicAdd(cell.get('z'), encodeFixedPoint(massContrib.mul(vSample.z)));
+            atomicAdd(cell.get('mass'), encodeFixedPoint(massContrib));
+            atomicAdd(cell.get('temp'), encodeFixedPoint(massContrib.mul(bodyT)));
+          });
+        });
+      });
+    })()
+      .compute(MAX_BODIES * SAMPLES_PER_BODY, [WORKGROUP_SIZE, 1, 1])
+      .setName('solidScatterKernel');
+
     // --- rigidIntegrate (plan 03-01: ballistic subset) --------------------
     // 1 workgroup, MAX_BODIES threads. This plan integrates gravity, the
     // speed clamp, quaternion rotation, and basin contact; the coupling-bin
@@ -1114,11 +1240,19 @@ export class MlsMpmSimulator {
     await renderer.computeAsync(this.initKernel);
   }
 
-  /** One sim step: the MLS-MPM chain (+ thermal grid step) at the given dt (seconds). */
+  /** One sim step at the given dt (seconds). Chain ordering (research
+   * Pattern 3 — load-bearing, do not reorder):
+   *   clearGrid → p2g1 → solidScatter → p2g2 → updateGrid → thermalKernel
+   *   → g2p (→ rigidIntegrate via stepBodies, dispatched by main.ts)
+   * solidScatter MUST precede p2g2 (EOS density must see body mass — the
+   * displacement-pressure mechanism). updateGrid is UNTOUCHED: its mass
+   * normalization IS the momentum-conserving coupling. Coupling dispatches
+   * are CPU-skipped at activeBodyCount 0 (zero-cost idle, Pitfall 6). */
   step(renderer: THREE.WebGPURenderer, dt: number): void {
     this.dtUniform.value = dt;
     renderer.compute(this.clearGridKernel);
     renderer.compute(this.p2g1Kernel);
+    if (this.activeBodyCount > 0) renderer.compute(this.solidScatterKernel);
     renderer.compute(this.p2g2Kernel);
     renderer.compute(this.updateGridKernel);
     renderer.compute(this.thermalKernel);

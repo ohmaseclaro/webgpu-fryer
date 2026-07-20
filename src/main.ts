@@ -338,8 +338,10 @@ async function main(): Promise<void> {
   const frame = (): void => {
     controls.update();
     // The controller grants 0-2 fixed steps per frame; each granted step sets
-    // the dt uniform and runs the 5-kernel chain via sim.step. main.ts stays
-    // the sole renderer.compute caller (research responsibility map).
+    // the dt uniform and runs the full chain via sim.step (clearGrid → p2g1 →
+    // solidScatter → p2g2 → updateGrid → thermal → solidGather → g2p), then
+    // stepBodies dispatches rigidIntegrate last. main.ts stays the sole
+    // caller of sim.step/stepBodies (research responsibility map).
     const cpuSimStart = performance.now();
     timeControl.update((dt) => {
       sim.step(renderer, dt);

@@ -12,21 +12,23 @@ The oil's behavior emerges naturally from real physical simulation — heating, 
 
 ### Validated
 
-(None yet — ship to validate)
+<!-- All v1 requirements shipped and live-verified across phases 1-4 (milestone v1.0, 2026-07-20). -->
+
+- ✓ Real-time 3D scene: rectangular fryer filled with oil, rendered in the browser — Phase 1
+- ✓ GPU particle-based fluid simulation (MLS-MPM, 262144 particles at 60fps) running on WebGPU compute — Phase 1
+- ✓ Spatial temperature field advected with the fluid — sustained emergent Rayleigh–Bénard convection; cold objects create local cool zones — Phase 2/3
+- ✓ Adjustable temperature control that immediately affects the simulation — Phase 2
+- ✓ Physically true bubbling: clean hot oil shimmers with faint micro-bubbles; vigorous eruption from water vapor when moist objects enter (structurally never a rolling boil) — Phase 4
+- ✓ Visual and physical changes driven by oil temperature (viscosity(T), shimmer, convection intensity) — Phase 2
+- ✓ Aim-and-throw object insertion: drag controls entry velocity and angle; splash scales with velocity and mass — Phase 3
+- ✓ Preset object library with tuned physical properties (5 food presets: floater/sinker/eruptor + more) — Phase 4
+- ✓ Custom object builder: parametric primitives (sphere/box, size, density, moisture, temperature) — Phase 4
+- ✓ Two-way fluid–rigid-body coupling: emergent splashes, float/sink by density, displacement, bobbing, body-body contact — Phase 3
+- ✓ Runtime-adjustable parameters (temperature, objects) without restarting — all phases
 
 ### Active
 
-- [ ] Real-time 3D scene: rectangular fryer filled with oil, rendered in the browser
-- [ ] GPU particle-based fluid simulation (FLIP/PBF-class) running on WebGPU compute
-- [ ] Spatial temperature field advected with the fluid — heat rises from the heating element, convection currents emerge, cold objects create local cool zones
-- [ ] Adjustable temperature control that immediately affects the simulation
-- [ ] Physically true bubbling: clean hot oil shimmers with faint micro-bubbles from convection; vigorous bubbling erupts from water vapor when moist objects enter
-- [ ] Visual and physical changes driven by oil temperature (viscosity, shimmer, convection intensity)
-- [ ] Aim-and-throw object insertion: drag to control entry velocity and angle — hard flick makes a big splash, gentle lower makes a small ripple
-- [ ] Preset object library with tuned physical properties (mass, density, size, shape, moisture, initial temperature)
-- [ ] Custom object builder: user-adjustable primitives (shape, size, density, moisture, temperature)
-- [ ] Two-way fluid–rigid-body coupling: splashes and waves on entry, floating or sinking by density, oil displacement, continuous interaction while immersed
-- [ ] Runtime-adjustable parameters (temperature, objects) without restarting the simulation
+(None — v1.0 milestone complete)
 
 ### Out of Scope
 
@@ -54,12 +56,14 @@ The oil's behavior emerges naturally from real physical simulation — heating, 
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| Full GPU particle fluid (FLIP/PBF-class) on WebGPU over heightfield/shallow-water hybrid | Most emergent realism; user prioritizes physical accuracy over compatibility | — Pending |
-| Spatial temperature field advected with the fluid, not a bulk scalar | Convection, hot/cold zones, and object cooling emerge naturally | — Pending |
-| Physically true bubbling (moisture-driven) over stylized rolling boil | Accuracy is the stated goal; clean oil shimmers, food makes it erupt | — Pending |
-| Presets + custom parametric builder for objects; no arbitrary mesh import | Covers "arbitrary objects" intent without generalized mesh–fluid coupling | — Pending |
-| Aim-and-throw insertion with velocity/angle control | Entry velocity and angle are explicit requirements; throwing exercises them | — Pending |
-| Oil is the star — no cooking visuals in v1 | Focus the realism budget on the fluid | — Pending |
+| Full GPU particle fluid on WebGPU over heightfield/shallow-water hybrid | Most emergent realism; user prioritizes physical accuracy over compatibility | ✓ Good — MLS-MPM (not FLIP/PBF), 262144 particles at 60fps |
+| Spatial temperature field advected with the fluid, not a bulk scalar | Convection, hot/cold zones, and object cooling emerge naturally | ✓ Good — sustained convection cells; frozen food locally cools oil (unscripted) |
+| Physically true bubbling (moisture-driven) over stylized rolling boil | Accuracy is the stated goal; clean oil shimmers, food makes it erupt | ✓ Good — structural split pool makes "never a rolling boil" a hard invariant |
+| Presets + custom parametric builder for objects; no arbitrary mesh import | Covers "arbitrary objects" intent without generalized mesh–fluid coupling | ✓ Good — sphere+box, 5 presets + builder (capsule/cylinder deferred, additive) |
+| Aim-and-throw insertion with velocity/angle control | Entry velocity and angle are explicit requirements; throwing exercises them | ✓ Good — linear velocity mapping, trajectory arc, splash scales with velocity/mass |
+| Oil is the star — no cooking visuals in v1 | Focus the realism budget on the fluid | ✓ Good — held; browning/crisping remain v2 |
+| GPU-resident 6-DOF coupling integrator, Rapier NOT installed | Avoid CPU-GPU readback latency at splash/settle moments | ✓ Good — contact needs ~50 lines, coupling ~10× cheaper than estimated |
+| couplingDensityFloor for light-body buoyancy | Pure mass-share delivers only ~25% of needed buoyancy | ⚠️ Revisit — floaters ride ~0.6 submerged vs ideal 0.5; see KNOWN-DEVIATIONS.md |
 
 ## Evolution
 

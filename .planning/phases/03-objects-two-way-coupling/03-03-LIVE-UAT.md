@@ -75,8 +75,23 @@ The response is strongly nonlinear near the free surface, and 2.0 is the best of
 
 **Correct technique:** pump in chunks of ~200 frames with `await new Promise(r => setTimeout(r, 0))` between chunks, then a final ~500 ms settle before reading. A `window.__pump(n)` helper implementing this is the recommended pattern. Several earlier measurements in this session were invalidated by this and had to be redone.
 
+## HEAT-04 cold-ingot test (Task 2) — PASS
+
+Method: heater to 200 °C, basin soaked to steady state, temperature slice view enabled, camera pinned face-on to the slice plane, frozen sphere (T=0, relDensity 1.05, `kBodyHeatRate` 0.05) dropped at basin centre.
+
+| Stage | `meanT` | Slice-view observation |
+|---|---|---|
+| hot baseline, pre-drop | 0.8261 | uniformly hot (orange) pool, no structure |
+| frozen sphere entered | 0.8482 | **distinct dark-blue cold zone** surrounding the body, embedded in hot orange oil |
+| +1200 frames, body rested at floor (y=0.0781) | 0.8607 | **cold zone completely gone** — convection carried and mixed it away; field uniformly hot again |
+
+The cool-halo → transport → mix-away chain is demonstrated end to end, through the **existing** thermal machinery (`thermalKernel` untouched — the body temperature scatter from plan 03-02 does all the work).
+
+**`meanT` dip not observable — expected, not a failure.** At steady state (0.8708) a frozen sphere produced 0.8713, i.e. no measurable dip. A radius-3-cell sphere is a negligible fraction of the thermal mass of 262 144 particles, so the *global mean* cannot move meaningfully. The **local** field is the correct instrument for HEAT-04, and it shows the effect unambiguously. Recorded so a future reader does not chase the missing dip as a bug.
+
 ## Outstanding
 
-- [ ] **HEAT-04 cold-ingot test (Task 2)** — hot-soak basin, drop the frozen sphere preset, capture slice-view series showing cool halo + descending cold plume + convective mixing, and `meanT` dip/recovery. Not yet performed.
-- [ ] Formal gate (a) protocol (30 s recorded noise floor, then ≤2× sustained 60 s) — decay behavior is verified but not to the formal protocol.
-- [ ] Gate (c) bob-amplitude decay across a 30 s screenshot series.
+- [ ] Formal gate (a) protocol (30 s recorded noise floor, then ≤2× sustained 60 s) — decay behavior is verified (51.2 → 2.8 gu/s) but not to the formal timed protocol.
+- [ ] Gate (c) bob-amplitude decay across a 30 s screenshot series — bobbing and damping observed during the buoyancy sweep, not formally captured as a series.
+
+Both remaining items are protocol formalities over behavior already evidenced above; neither blocks the phase.

@@ -88,6 +88,8 @@ export interface Panel {
   };
   /** Debug folder — later tasks add toggles/readouts here. */
   debugFolder: GUI;
+  /** Tear down lil-gui + stats DOM (device-loss / recovery re-boot). */
+  dispose: () => void;
 }
 
 /**
@@ -251,5 +253,10 @@ export function createPanel({
   debugFolder.add(diagnostics, 'subRatio').decimals(4).listen().disable();
   debugFolder.close();
 
-  return { gui, stats, readouts, diagnostics, debugFolder };
+  const dispose = (): void => {
+    gui.destroy();
+    stats.dom.remove();
+  };
+
+  return { gui, stats, readouts, diagnostics, debugFolder, dispose };
 }

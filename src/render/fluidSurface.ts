@@ -635,7 +635,7 @@ export class FluidSurface {
   }
 
   /** THE single resize entry point for every SSF target (Pitfall 7).
-   * w/h are canvas CSS pixels (main.ts passes window.innerWidth/Height). */
+   * w/h are canvas CSS pixels (main.ts passes clamped viewport sizes). */
   resize(w: number, h: number): void {
     this.lastW = w;
     this.lastH = h;
@@ -649,6 +649,16 @@ export class FluidSurface {
     const th = Math.max(1, Math.round(rh / this.thicknessDivisor));
     this.thicknessRT.setSize(tw, th);
     this.thicknessTmpRT.setSize(tw, th);
+  }
+
+  /** Release every SSF render target + geometry (device-loss / recovery teardown). */
+  dispose(): void {
+    this.sceneRT.dispose();
+    this.depthRT.dispose();
+    this.tmpRT.dispose();
+    this.thicknessRT.dispose();
+    this.thicknessTmpRT.dispose();
+    this.spriteGeometry.dispose();
   }
 
   /** Per-frame CPU-side uniform refresh (camera + knobs are live). */

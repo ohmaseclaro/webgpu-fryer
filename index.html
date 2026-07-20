@@ -34,6 +34,25 @@
         font-size: 1.5rem;
         font-weight: 600;
       }
+      /* Non-blocking recovery toast — auto-cleared on successful re-boot. */
+      .status-banner {
+        position: fixed;
+        left: 50%;
+        bottom: 1.25rem;
+        transform: translateX(-50%);
+        max-width: min(36rem, calc(100% - 2rem));
+        padding: 0.65rem 1rem;
+        border-radius: 6px;
+        background: rgba(20, 22, 26, 0.92);
+        color: #e8e8e8;
+        font-family: system-ui, sans-serif;
+        font-size: 0.875rem;
+        line-height: 1.35;
+        text-align: center;
+        z-index: 20;
+        pointer-events: none;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+      }
     </style>
   </head>
   <body>

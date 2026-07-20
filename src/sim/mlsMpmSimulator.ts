@@ -1126,19 +1126,27 @@ export class MlsMpmSimulator {
         Return();
       });
 
-      // Exchange sample mass m_s = max(relDensity, couplingDensityFloor) ·
-      // restDensity · V_aabb_cells / 4096 (V in grid-cell units) — density-
-      // consistent with the fluid: interior body cells carry exchange mass ≈
-      // coupled-density·restDensity, the same scale as fluid cells at rest.
-      // The floor (see couplingDensityFloorUniform) affects ONLY the
-      // grid exchange; the body's gravity and inertia use its true mass.
+      // Two sample-mass definitions (do NOT conflate):
+      //   mS     — exchange mass = max(relDensity, couplingDensityFloor) ·
+      //            restDensity · V_aabb_cells / 4096. Inflated for light
+      //            bodies so momentum delivery reaches the hard-BC limit
+      //            (see couplingDensityFloorUniform). Used ONLY for impulse,
+      //            torque, heat, and scatter massContrib.
+      //   mSTrue — physical sample mass = relDensity · restDensity ·
+      //            V_aabb_cells / 4096. Matches bodyMass from invMass.
+      //            Used ONLY for the Archimedes submergedMass diagnostic;
+      //            Σ mSTrue over all live samples ≈ true body mass, so
+      //            subRatio = Σ mSTrue_submerged / bodyMass ∈ [0, 1].
       const halfCells = half.mul(GRID_SIZE).toConst('halfCells');
       const vAabbCells = halfCells.x.mul(halfCells.y).mul(halfCells.z).mul(8).toConst('vAabbCells');
-      const mS = max(b.get('relDensity'), this.couplingDensityFloorUniform)
-        .mul(this.restDensityUniform)
+      const sampleMassScale = this.restDensityUniform
         .mul(vAabbCells)
         .div(SAMPLES_PER_BODY)
+        .toConst('sampleMassScale');
+      const mS = max(b.get('relDensity'), this.couplingDensityFloorUniform)
+        .mul(sampleMassScale)
         .toConst('mS');
+      const mSTrue = b.get('relDensity').mul(sampleMassScale).toConst('mSTrue');
 
       const xWorld = b
         .get('position')
@@ -1167,7 +1175,7 @@ export class MlsMpmSimulator {
       });
 
       const bodyT = b.get('temperature').toConst('bodyT');
-      return { b, bodyIdx, mS, xWorld, rGrid, vSample, bodyT };
+      return { b, bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT };
     };
 
     this.solidScatterKernel = Fn(() => {
@@ -1212,7 +1220,7 @@ export class MlsMpmSimulator {
     // buoyancy, float/sink, and bob all EMERGE from this exchange — no
     // hand-coded forces anywhere (research anti-pattern list).
     this.solidGatherKernel = Fn(() => {
-      const { bodyIdx, mS, xWorld, rGrid, vSample, bodyT } = solidSample();
+      const { bodyIdx, mS, mSTrue, xWorld, rGrid, vSample, bodyT } = solidSample();
 
       // g2p's 3×3×3 B-spline gather over the decoded grid (velocity + mass)
       // and the post-thermal temperature field.
@@ -1263,12 +1271,15 @@ export class MlsMpmSimulator {
       // demanded 2.4× rest density for a ρ0.5 floater and kept subRatio=0
       // while the body floated half-submerged. (03-03 diag snaps this into
       // the persistent diag channels.)
+      // Accumulate mSTrue (true physical sample mass), NOT floored mS —
+      // bodyMass is un-floored, so mixing the two made subRatio > 1
+      // (measured 3.38 for ρ0.5 with floor 2.0 ≈ 4× inflation).
       If(
         gatheredMass.greaterThan(
           this.submergedThresholdUniform.mul(this.restDensityUniform),
         ),
         () => {
-          atomicAdd(bin.get('submergedMass'), int(mS.mul(BODY_MASS_SCALE)));
+          atomicAdd(bin.get('submergedMass'), int(mSTrue.mul(BODY_MASS_SCALE)));
         },
       );
     })()

@@ -103,3 +103,16 @@ Two caveats carried from that report, recorded rather than buried:
 2. **Measured on a pinned worktree at `f5d66e7`**, not current `main`, because concurrent commits were hot-reloading the page mid-sample. The later commits (`3f73add`, `743d380`, `9c7c66c`) touch only `throwControl.ts` and add `export` to `GRAVITY` — no frame-loop or kernel changes — so the numbers should carry, but that is an inference rather than a re-measurement.
 
 An earlier full run was **discarded** because unrelated background load (load average 8–40) inverted the result (loaded measuring *faster* than idle). A bracketed-control design — each loaded cycle sandwiched between 0-body idle controls, counted only if both hold ≥74 fps — was used for the reported numbers.
+
+## SC2 evidence gap closure — mass scaling (post-verification)
+
+The Phase 3 verifier correctly noted SC2 names velocity, angle AND mass but only velocity was measured. Mass now measured (angle deferred to batch with a stable tree — hot reloads from concurrent Phase 4 work were resetting the sim mid-trial).
+
+**MASS at identical entry velocity (vy = −40, radius 3, same entry point):**
+
+| body density | displaced-mass rise (×10⁻³) |
+|---|---|
+| ρ0.5 (light) | 2.09 |
+| ρ3.0 (heavy) | **6.76** |
+
+Heavier body displaces **3.2× more** fluid at the same entry velocity — splash scales with mass. Sub-linear vs the 6× mass ratio, consistent with the CFL-clamp caveat (D-2 in KNOWN-DEVIATIONS.md): extra momentum spreads into displaced mass rather than raw speed. Combined with the earlier velocity result (10× velocity → 6.5× displacement) and the non-inversion check, OBJ-05's velocity and mass clauses are both evidenced. Angle clause still pending.

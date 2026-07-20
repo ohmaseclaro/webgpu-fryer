@@ -88,6 +88,29 @@ const CORNER_RADIUS_CELLS = 3; // rounded interior corners of the fryer tub
 
 const CELL_COUNT = GRID_SIZE * GRID_SIZE * GRID_SIZE;
 
+/** Hard cap on rigid bodies (threat T-03-01: pre-allocated buffers, slot
+ * recycling — spawn is O(1), throw spam can never allocate). */
+export const MAX_BODIES = 8;
+
+/** CPU-side spawn parameters (research Pattern 2). Mass/inertia are computed
+ * HERE analytically and cross to the GPU as uniforms — never a buffer upload. */
+export interface BodySpawnOptions {
+  /** Center of mass, normalized [0,1] world. */
+  position: THREE.Vector3;
+  /** Initial velocity, GRID-UNITS/s (same convention as particles). */
+  velocity?: THREE.Vector3;
+  /** Angular velocity, rad/s, world frame. */
+  omega?: THREE.Vector3;
+  /** 0 = sphere, 1 = box. */
+  shapeType?: 0 | 1;
+  /** Normalized units: sphere radius in .x; box half-extents in .xyz. */
+  shapeParams?: THREE.Vector4;
+  /** ρ_body / ρ_oil — the float/sink dial. */
+  relDensity?: number;
+  /** Normalized [0,1], same scale as fluid T. */
+  temperature?: number;
+}
+
 // Diagnostics fixed-point scales (research Pattern 7). Speeds are CFL-bounded
 // to ~cflFactor/dt ≈ 24 grid units/s, so ×1e4 stays far under i32 range.
 // Heights are in [0,1]; ×4096 keeps the MAX_PARTICLES sum (262144 × 4096 ≈
@@ -175,6 +198,44 @@ export class MlsMpmSimulator {
   /** Post-thermal grid temperature (float per cell), written by thermalKernel
    * each step. Consumed by g2p and (later plans) the temperature slice view. */
   readonly gridTempNew: Kernel;
+
+  // --- Rigid bodies (plan 03-01) ---------------------------------------
+  /** GPU body state (struct instancedArray, MAX_BODIES slots). Consumed by
+   * bodyView's positionNode (zero readback) and the rigid kernels. */
+  readonly bodyBuffer: Kernel;
+  /** Per-body atomic accumulation bins (8 i32 channels) — the coupling
+   * reaction lands here in plan 03-02; allocated + cleared now. */
+  readonly binsBuffer: Kernel;
+  /** 1-thread spawn kernel — writes exactly one slot from uniforms.
+   * NEVER writeBuffer/needsUpdate the body attribute from CPU (Pitfall 5:
+   * the CPU array is stale the moment the GPU integrates; uploading it
+   * clobbers every other body's state). */
+  readonly spawnKernel: Kernel;
+  /** MAX_BODIES-thread clear: active=0, invMass=0, bins zeroed. Composed
+   * into the reset path by main.ts (alongside initKernel). */
+  readonly clearBodiesKernel: Kernel;
+  /** CPU high-water mark of occupied slots. main.ts skips ALL rigid/coupling
+   * dispatches when 0 — the mandatory zero-cost idle path (Pitfall 6). */
+  activeBodyCount = 0;
+  /** Uniform mirror of activeBodyCount (bounds the g2p pushout loop, 03-02). */
+  readonly activeBodyCountUniform = uniform(0, 'int');
+
+  private readonly spawnSlotUniform = uniform(0, 'int');
+  private readonly spawnPosUniform = uniform(new THREE.Vector3());
+  private readonly spawnVelUniform = uniform(new THREE.Vector3());
+  private readonly spawnOmegaUniform = uniform(new THREE.Vector3());
+  private readonly spawnInvMassUniform = uniform(0);
+  private readonly spawnInvInertiaUniform = uniform(new THREE.Vector3());
+  private readonly spawnShapeTypeUniform = uniform(0, 'int');
+  private readonly spawnShapeParamsUniform = uniform(new THREE.Vector4());
+  private readonly spawnRelDensityUniform = uniform(1);
+  private readonly spawnTemperatureUniform = uniform(0);
+
+  /** CPU mirror of slot occupancy — spawn bookkeeping only (slots never
+   * deactivate on the GPU this phase; reset clears both sides). */
+  private readonly slotActive: boolean[] = new Array<boolean>(MAX_BODIES).fill(false);
+  /** Monotonic spawn counter: when all slots are live, recycle the oldest. */
+  private spawnRing = 0;
 
   readonly initKernel: Kernel;
   /** Tiny clear pass for the diagnostics stats buffer (run before diagReduce). */
@@ -733,7 +794,160 @@ export class MlsMpmSimulator {
       .compute(NUM_PARTICLES, [WORKGROUP_SIZE, 1, 1])
       .setName('diagReduceKernel');
 
+    // --- Rigid bodies (plan 03-01): state + bins + spawn/clear ------------
+    //
+    // UNIT CONVENTION (research Pitfall 2 — stated here, at the interface,
+    // and binding on every body/coupling kernel):
+    //   - positions normalized [0,1]
+    //   - ALL velocities grid-units/s
+    //   - lever arms grid units (r = (x − pos)·GRID_SIZE)
+    //   - ω rad/s against grid-unit arms
+    //   - gravity −96 grid-units/s² everywhere
+    //   - divide by GRID_SIZE exactly once, at position advection.
+    const bodyStruct = struct({
+      position: { type: 'vec3' }, // normalized [0,1], center of mass
+      quaternion: { type: 'vec4' }, // body→world rotation, xyzw
+      velocity: { type: 'vec3' }, // GRID-UNITS/s — same convention as particles
+      omega: { type: 'vec3' }, // rad/s, world frame
+      invMass: { type: 'float' }, // 1/mass in fluid-particle-mass units; 0 while inactive
+      invInertiaLocal: { type: 'vec3' }, // diagonal local-frame inverse inertia
+      shapeType: { type: 'int' }, // 0 sphere, 1 box (2 capsule, 3 cylinder — Phase 4)
+      shapeParams: { type: 'vec4' }, // radius / half-extents, normalized units
+      relDensity: { type: 'float' }, // ρ_body/ρ_oil — the float/sink dial
+      temperature: { type: 'float' }, // normalized [0,1], same scale as fluid T
+      active: { type: 'int' }, // 0 = free slot
+    });
+    this.bodyBuffer = instancedArray(MAX_BODIES, bodyStruct);
+
+    // Per-body coupling bins: 8 atomic i32 channels (fixed-point encoded with
+    // their own scales — Pitfall 3; the scatter/gather writers land in 03-02).
+    const binsStruct = struct({
+      impulseX: { type: 'int', atomic: true },
+      impulseY: { type: 'int', atomic: true },
+      impulseZ: { type: 'int', atomic: true },
+      angImpX: { type: 'int', atomic: true },
+      angImpY: { type: 'int', atomic: true },
+      angImpZ: { type: 'int', atomic: true },
+      heat: { type: 'int', atomic: true },
+      submergedMass: { type: 'int', atomic: true },
+    });
+    this.binsBuffer = instancedArray(MAX_BODIES, binsStruct);
+
+    const zeroBins = (slot: Kernel): void => {
+      const bin = this.binsBuffer.element(slot);
+      atomicStore(bin.get('impulseX'), 0);
+      atomicStore(bin.get('impulseY'), 0);
+      atomicStore(bin.get('impulseZ'), 0);
+      atomicStore(bin.get('angImpX'), 0);
+      atomicStore(bin.get('angImpY'), 0);
+      atomicStore(bin.get('angImpZ'), 0);
+      atomicStore(bin.get('heat'), 0);
+      atomicStore(bin.get('submergedMass'), 0);
+    };
+
+    // Spawn: 1 thread reads the spawn uniforms and writes EXACTLY that slot
+    // (+ zeroes its bins). GPU-resident state discipline — the initKernel
+    // pattern applied to bodies.
+    this.spawnKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(1)), () => {
+        Return();
+      });
+      const b = this.bodyBuffer.element(this.spawnSlotUniform);
+      b.get('position').assign(this.spawnPosUniform);
+      b.get('quaternion').assign(vec4(0, 0, 0, 1)); // identity, unit — NaN guard base
+      b.get('velocity').assign(this.spawnVelUniform);
+      b.get('omega').assign(this.spawnOmegaUniform);
+      b.get('invMass').assign(this.spawnInvMassUniform);
+      b.get('invInertiaLocal').assign(this.spawnInvInertiaUniform);
+      b.get('shapeType').assign(this.spawnShapeTypeUniform);
+      b.get('shapeParams').assign(this.spawnShapeParamsUniform);
+      b.get('relDensity').assign(this.spawnRelDensityUniform);
+      b.get('temperature').assign(this.spawnTemperatureUniform);
+      b.get('active').assign(int(1));
+      zeroBins(this.spawnSlotUniform);
+    })()
+      .compute(1, [1, 1, 1])
+      .setName('spawnKernel');
+
+    // Clear: every slot inactive + bins zeroed. main.ts composes this into
+    // the reset path around TimeControl.reset (both call sites).
+    this.clearBodiesKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(MAX_BODIES)), () => {
+        Return();
+      });
+      const b = this.bodyBuffer.element(instanceIndex);
+      b.get('active').assign(int(0));
+      b.get('invMass').assign(0); // 0 while inactive (struct contract)
+      zeroBins(instanceIndex);
+    })()
+      .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
+      .setName('clearBodiesKernel');
+
     this.setParticleCount(DEFAULT_PARTICLE_COUNT);
+  }
+
+  /**
+   * Spawn a rigid body into the next slot (first inactive, else recycle the
+   * oldest — CPU ring counter). Computes mass = relDensity · restDensity ·
+   * V_shape (V in grid-cell units) and the analytic inertia (sphere ⅖mr²;
+   * box m(w_y²+w_z²)/12 per axis, w = full extents), passes everything via
+   * the spawn uniforms, and dispatches the 1-thread spawn kernel.
+   */
+  spawnBody(renderer: THREE.WebGPURenderer, opts: BodySpawnOptions): void {
+    // Slot policy: first inactive, else recycle oldest.
+    let slot = this.slotActive.indexOf(false);
+    if (slot < 0) slot = this.spawnRing % MAX_BODIES;
+    this.spawnRing++;
+    this.slotActive[slot] = true;
+    this.activeBodyCount = this.slotActive.filter(Boolean).length;
+    this.activeBodyCountUniform.value = this.activeBodyCount;
+
+    const shapeType = opts.shapeType ?? 0;
+    const shapeParams = opts.shapeParams ?? new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0);
+    const relDensity = opts.relDensity ?? 1;
+    const restDensity = this.restDensityUniform.value as number;
+
+    // Mass in fluid-particle-mass units: fluid mass per cell at rest =
+    // restDensity, so mass = relDensity · restDensity · V (V in cells³).
+    let mass: number;
+    const inertia = new THREE.Vector3();
+    if (shapeType === 0) {
+      const r = shapeParams.x * GRID_SIZE; // grid cells
+      mass = relDensity * restDensity * (4 / 3) * Math.PI * r ** 3;
+      inertia.setScalar(0.4 * mass * r * r); // sphere: ⅖ m r²
+    } else {
+      const wx = 2 * shapeParams.x * GRID_SIZE; // full extents, grid cells
+      const wy = 2 * shapeParams.y * GRID_SIZE;
+      const wz = 2 * shapeParams.z * GRID_SIZE;
+      mass = relDensity * restDensity * wx * wy * wz;
+      inertia.set(
+        (mass * (wy * wy + wz * wz)) / 12,
+        (mass * (wx * wx + wz * wz)) / 12,
+        (mass * (wx * wx + wy * wy)) / 12,
+      );
+    }
+
+    this.spawnSlotUniform.value = slot;
+    this.spawnPosUniform.value.copy(opts.position);
+    this.spawnVelUniform.value.copy(opts.velocity ?? new THREE.Vector3());
+    this.spawnOmegaUniform.value.copy(opts.omega ?? new THREE.Vector3());
+    this.spawnInvMassUniform.value = 1 / mass;
+    this.spawnInvInertiaUniform.value.set(1 / inertia.x, 1 / inertia.y, 1 / inertia.z);
+    this.spawnShapeTypeUniform.value = shapeType;
+    this.spawnShapeParamsUniform.value.copy(shapeParams);
+    this.spawnRelDensityUniform.value = relDensity;
+    this.spawnTemperatureUniform.value = opts.temperature ?? 0;
+    renderer.compute(this.spawnKernel);
+  }
+
+  /** Clear all bodies (GPU slots + CPU bookkeeping). Composed into the reset
+   * path by main.ts alongside the fluid initKernel. */
+  async clearBodies(renderer: THREE.WebGPURenderer): Promise<void> {
+    this.slotActive.fill(false);
+    this.spawnRing = 0;
+    this.activeBodyCount = 0;
+    this.activeBodyCountUniform.value = 0;
+    await renderer.computeAsync(this.clearBodiesKernel);
   }
 
   /** Decode a getArrayBufferAsync readback of diagAttribute (i32 layout). */

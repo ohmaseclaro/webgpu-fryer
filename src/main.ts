@@ -127,6 +127,16 @@ async function main(): Promise<void> {
   // Pitfall 6: Safari may lack timestamp-query — honest CPU-timing fallback.
   const hasTimestampQuery = renderer.hasFeature('timestamp-query');
 
+  // Reset = fluid respawn + body clear (plan 03-01): compose the extra
+  // clearBodies dispatch AROUND TimeControl.reset — its signature (one
+  // ComputeNode) stays untouched. BOTH reset call sites (panel Reset button
+  // and the particle-count respawn below) go through this, so stale bodies
+  // never survive into fresh oil (research Pitfall 5).
+  const resetAll = async (): Promise<void> => {
+    await timeControl.reset(renderer, sim.initKernel);
+    await sim.clearBodies(renderer);
+  };
+
   // SIM-02 machinery: apply a runtime count to sim + view, then respawn so the
   // new count starts from the deterministic lattice (restDensity already
   // corrected inside setParticleCount — oil level stays put).
@@ -135,7 +145,7 @@ async function main(): Promise<void> {
     (particleView.points.geometry as THREE.InstancedBufferGeometry).instanceCount =
       sim.numParticles;
     fluidSurface.setParticleCount(sim.numParticles);
-    void timeControl.reset(renderer, sim.initKernel);
+    void resetAll();
   };
 
   // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
@@ -143,7 +153,7 @@ async function main(): Promise<void> {
   const panel = createPanel({
     renderer,
     timeControl,
-    reset: () => timeControl.reset(renderer, sim.initKernel),
+    reset: resetAll,
     cflFactorUniform: sim.cflFactorUniform,
     heaterTempUniform: sim.heaterTempUniform,
     thermal: {

@@ -14,7 +14,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Fluid Foundation** - WebGPU shell + MLS-MPM particle fluid stable at the measured 60fps budget, with camera, time controls, debug views (completed 2026-07-19)
 - [x] **Phase 2: Oil Surface & Thermal** - Screen-space oil rendering + spatial temperature field with emergent convection and a live temperature dial (completed 2026-07-20)
-- [ ] **Phase 3: Objects & Two-Way Coupling** - Rigid bodies, aim-and-throw insertion, emergent splash/float/sink, thermal object interaction
+- [x] **Phase 3: Objects & Two-Way Coupling** - Rigid bodies, aim-and-throw insertion, emergent splash/float/sink, thermal object interaction (completed 2026-07-20)
 - [ ] **Phase 4: Bubbling & Object Library** - Moisture-driven vapor bubbling, preset library, custom builder, panel curation and final polish
 
 ## Phase Details
@@ -73,9 +73,9 @@ Plans:
 Plans:
 - [x] 03-01-PLAN.md — Rigid-body foundation: SDF module, body/bins buffers, spawn/clear kernels, ballistic 6-DOF integrate, instanced rendering into sceneRT, drop buttons, zero-cost idle path
 - [x] 03-02-PLAN.md — Two-way coupling: solidScatter (mass/momentum/temp) → solidGather + impulse bins → rigidIntegrate apply + g2p body pushout; emergent splash/float/sink
-- [ ] 03-03-PLAN.md — Settle-stability gates (body diag, recorded floor, Archimedes ratio, escalation protocol) + HEAT-04 cold-ingot test
-- [ ] 03-04-PLAN.md — Box shape + torque/tumbling + body-body contact + perf gate (8-body loaded ≤13.33ms AND zero-body idle == Phase 2 baseline)
-- [ ] 03-05-PLAN.md — Shift-drag aim + trajectory preview arc + spawn on release; phase exit live UAT + Safari smoke
+- [x] 03-03-PLAN.md — Settle-stability gates (body diag, recorded floor, Archimedes ratio, escalation protocol) + HEAT-04 cold-ingot test
+- [x] 03-04-PLAN.md — Box shape + torque/tumbling + body-body contact + perf gate (8-body loaded ≤13.33ms AND zero-body idle == Phase 2 baseline)
+- [x] 03-05-PLAN.md — Shift-drag aim + trajectory preview arc + spawn on release; phase exit live UAT + Safari smoke
 
 ### Phase 4: Bubbling & Object Library
 **Goal**: Physically true bubbling completes the fryer — clean oil shimmers, moist food erupts — with a full preset library, custom builder, and curated controls
@@ -106,5 +106,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Fluid Foundation | 4/4 | Complete    | 2026-07-19 |
 | 2. Oil Surface & Thermal | 4/4 | Complete    | 2026-07-20 |
-| 3. Objects & Two-Way Coupling | 2/5 | In Progress|  |
+| 3. Objects & Two-Way Coupling | 5/5 | Complete    | 2026-07-20 |
 | 4. Bubbling & Object Library | 0/4 | Not started | - |

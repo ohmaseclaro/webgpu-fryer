@@ -24,8 +24,8 @@
 
 ### Objects & Coupling
 
-- [ ] **OBJ-01**: User can aim and throw objects by dragging (modifier key), controlling entry velocity and angle; plain drag orbits the camera
-- [ ] **OBJ-02**: User sees a trajectory preview arc while aiming a throw
+- [x] **OBJ-01**: User can aim and throw objects by dragging (modifier key), controlling entry velocity and angle; plain drag orbits the camera
+- [x] **OBJ-02**: User sees a trajectory preview arc while aiming a throw
 - [x] **OBJ-03**: User can pick from a preset object library with tuned mass, density, size, shape, moisture, and initial temperature — including at least one floater, one dense sinker, and one moist/frozen eruptor
 - [x] **OBJ-04**: User can build a custom object from parametric primitives (shape, size, density, moisture, temperature)
 - [x] **OBJ-05**: Object entry produces splash and waves that scale with entry velocity, angle, and mass (two-way coupling)
@@ -97,8 +97,8 @@ Which phases cover which requirements. Updated during roadmap creation.
 | HEAT-05 | Phase 2 | Complete |
 | REND-01 | Phase 2 | Complete |
 | REND-02 | Phase 2 | Complete |
-| OBJ-01 | Phase 3 | Pending |
-| OBJ-02 | Phase 3 | Pending |
+| OBJ-01 | Phase 3 | Complete |
+| OBJ-02 | Phase 3 | Complete |
 | OBJ-05 | Phase 3 | Complete |
 | OBJ-06 | Phase 3 | Complete |
 | HEAT-04 | Phase 3 | Complete |

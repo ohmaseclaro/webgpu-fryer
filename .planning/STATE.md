@@ -2,15 +2,15 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: Completed 03-01-PLAN.md
-last_updated: "2026-07-20T11:43:34.222Z"
+status: ready_to_plan
+stopped_at: Phase 3 complete (5/5) — ready to discuss Phase 04
+last_updated: 2026-07-20T16:31:33.436Z
 last_activity: 2026-07-20
 progress:
   total_phases: 4
   completed_phases: 2
   total_plans: 13
-  completed_plans: 10
+  completed_plans: 17
   percent: 50
 ---
 
@@ -21,13 +21,13 @@ progress:
 See: .planning/PROJECT.md (updated 2026-07-19)
 
 **Core value:** The oil's behavior emerges naturally from real physical simulation — heating, convection, bubbling, splashing, buoyancy, and wave propagation are all simulated, never canned.
-**Current focus:** Phase 3 — objects-two-way-coupling
+**Current focus:** Phase 04 — bubbling object library
 
 ## Current Position
 
-Phase: 3 (objects-two-way-coupling) — EXECUTING
-Plan: 3 of 5
-Status: Ready to execute
+Phase: 04
+Plan: Not started
+Status: Ready to plan
 Last activity: 2026-07-20
 
 Progress: [████████░░] 77%
@@ -36,7 +36,7 @@ Progress: [████████░░] 77%
 
 **Velocity:**
 
-- Total plans completed: 8
+- Total plans completed: 13
 - Average duration: -
 - Total execution time: 0 hours
 
@@ -46,6 +46,7 @@ Progress: [████████░░] 77%
 |-------|-------|-------|----------|
 | 1 | 4 | - | - |
 | 2 | 4 | - | - |
+| 3 | 5 | - | - |
 
 **Recent Trend:**
 

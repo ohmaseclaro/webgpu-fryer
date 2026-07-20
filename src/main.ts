@@ -8,6 +8,13 @@ import {
   type ThrowFeelKnobs,
   type ThrowObjectSelection,
 } from './controls/throwControl';
+import {
+  DEFAULT_BODY_HEAT_RATE,
+  PRESETS,
+  cloneSpec,
+  shapeParamsFromSpec,
+  type ObjectSpec,
+} from './objects/presets';
 import { createBasin } from './render/basin';
 import { createBodyView } from './render/bodyView';
 import { createBubbleView } from './render/bubbleView';
@@ -300,50 +307,39 @@ async function boot(): Promise<Session> {
     void resetAll();
   };
 
-  // OBJ drop helper (plan 03-01): sphere of radius 3 grid cells released at
-  // rest from the basin center, above the oil. relDensity is the GUI dial.
-  const dropBody = (relDensity: number, temperature = 0): void => {
+  // OBJ-03/04: spawn from an ObjectSpec (preset or custom). Mass/inertia are
+  // derived inside spawnBody — this only maps the parameter bundle + optional
+  // per-preset kBodyHeatRate (frozen eruptor ramp, research Open Question 4).
+  const spawnFromSpec = (
+    spec: ObjectSpec,
+    position: THREE.Vector3,
+    velocity: THREE.Vector3,
+  ): void => {
+    sim.kBodyHeatRateUniform.value =
+      spec.kBodyHeatRate ?? DEFAULT_BODY_HEAT_RATE;
     sim.spawnBody(renderer, {
-      position: new THREE.Vector3(0.5, 0.75, 0.5),
-      velocity: new THREE.Vector3(),
-      shapeParams: new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0),
-      relDensity,
-      temperature,
+      position,
+      velocity,
+      shapeType: spec.shapeType,
+      shapeParams: shapeParamsFromSpec(spec),
+      relDensity: spec.relDensity,
+      temperature: spec.temperature,
+      moisture: spec.moisture,
     });
   };
 
-  // Plan 03-04: box with half-extents ~3.5 grid cells (normalized /64) —
-  // within the research ~3–4 cell band; cube so inertia is isotropic on
-  // axes and tumbling still reads via off-center fluid torque.
-  const BOX_HALF = 3.5 / GRID_SIZE;
-  const dropBox = (relDensity: number): void => {
-    sim.spawnBody(renderer, {
-      position: new THREE.Vector3(0.5, 0.75, 0.5),
-      velocity: new THREE.Vector3(),
-      shapeType: 1,
-      shapeParams: new THREE.Vector4(BOX_HALF, BOX_HALF, BOX_HALF, 0),
-      relDensity,
-    });
+  const dropSpec = (spec: ObjectSpec): void => {
+    spawnFromSpec(
+      spec,
+      new THREE.Vector3(0.5, 0.75, 0.5),
+      new THREE.Vector3(),
+    );
   };
 
-  // HEAT-04 frozen-sphere preset (plan 03-03): T_body = 0 in a hot basin is
-  // a strong relative cold zone (no negative T — [0,1.05] clamp untouched).
-  // kBodyHeatRate = 0.05 (10× below the 0.5 default) so the cool halo /
-  // descending plume persists ~10 s+ for slice-view evidence; orchestrator
-  // tunes live if needed. relDensity 1.05 = slow sinker through the slice.
-  const FROZEN_BODY_HEAT_RATE = 0.05;
-  const dropFrozenSphere = (): void => {
-    sim.kBodyHeatRateUniform.value = FROZEN_BODY_HEAT_RATE;
-    dropBody(1.05, 0);
-  };
-
-  // Plan 03-05 OBJ-01: throw-object selector + feel knobs (Open Question 2 —
-  // untuned starts; live UAT records finals). Shared mutable state with
-  // throwControl + panel.
+  // Plan 04-03: throw selection holds the active ObjectSpec (preset or custom).
+  // Seeded from the first preset; panel dropdown/builder mutates `.active`.
   const throwSelection: ThrowObjectSelection = {
-    shape: 'sphere',
-    relDensity: 1.0,
-    temperature: 'ambient',
+    active: cloneSpec(PRESETS[0]!),
   };
   const throwFeel: ThrowFeelKnobs = {
     k: 90, // full-canvas-height drag → throwSpeedClamp default (untuned)
@@ -351,32 +347,9 @@ async function boot(): Promise<Session> {
     originHeight: 0.75, // research ≈ 0.75 (untuned)
   };
 
-  /** Spawn-on-release from Shift-drag aim (plan 03-05). Velocity already
-   * clamped at the mapping; spawn helper uses selected shape/density/temp. */
+  /** Spawn-on-release from Shift-drag aim (plan 03-05 / 04-03). */
   const throwBody = (origin: THREE.Vector3, velocityGu: THREE.Vector3): void => {
-    const frozen = throwSelection.temperature === 'frozen';
-    if (frozen) {
-      sim.kBodyHeatRateUniform.value = FROZEN_BODY_HEAT_RATE;
-    }
-    const temperature = frozen ? 0 : sim.heaterTempUniform.value;
-    if (throwSelection.shape === 'box') {
-      sim.spawnBody(renderer, {
-        position: origin,
-        velocity: velocityGu,
-        shapeType: 1,
-        shapeParams: new THREE.Vector4(BOX_HALF, BOX_HALF, BOX_HALF, 0),
-        relDensity: throwSelection.relDensity,
-        temperature,
-      });
-    } else {
-      sim.spawnBody(renderer, {
-        position: origin,
-        velocity: velocityGu,
-        shapeParams: new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0),
-        relDensity: throwSelection.relDensity,
-        temperature,
-      });
-    }
+    spawnFromSpec(throwSelection.active, origin, velocityGu);
   };
 
   // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
@@ -398,13 +371,7 @@ async function boot(): Promise<Session> {
       muMax: sim.muMaxUniform,
     },
     particleColorModeUniform: particleView.colorModeUniform,
-    objects: {
-      dropFloater: () => dropBody(0.5),
-      dropSinker: () => dropBody(3.0),
-      dropFrozenSphere,
-      dropBoxFloater: () => dropBox(0.5),
-      dropBoxSinker: () => dropBox(3.0),
-    },
+    dropSpec,
     throwSelection,
     throwFeel,
     rigid: {
@@ -577,15 +544,32 @@ async function boot(): Promise<Session> {
       vy?: number;
       vz?: number;
       radius?: number;
+      /** 0 = sphere (default), 1 = box. */
+      shapeType?: 0 | 1;
+      /** Box half-extents in grid cells (ignored for sphere). */
+      hx?: number;
+      hy?: number;
+      hz?: number;
       relDensity?: number;
       temperature?: number;
       moisture?: number;
     }) => {
       const o = opts ?? {};
+      const shapeType = o.shapeType ?? 0;
+      const shapeParams =
+        shapeType === 1
+          ? new THREE.Vector4(
+              (o.hx ?? 2.5) / GRID_SIZE,
+              (o.hy ?? 2.5) / GRID_SIZE,
+              (o.hz ?? 2.5) / GRID_SIZE,
+              0,
+            )
+          : new THREE.Vector4((o.radius ?? 3) / GRID_SIZE, 0, 0, 0);
       sim.spawnBody(renderer, {
         position: new THREE.Vector3(o.x ?? 0.5, o.y ?? 0.75, o.z ?? 0.5),
         velocity: new THREE.Vector3(o.vx ?? 0, o.vy ?? 0, o.vz ?? 0),
-        shapeParams: new THREE.Vector4((o.radius ?? 3) / GRID_SIZE, 0, 0, 0),
+        shapeType,
+        shapeParams,
         relDensity: o.relDensity ?? 1,
         temperature: o.temperature ?? 0,
         moisture: o.moisture ?? 0,

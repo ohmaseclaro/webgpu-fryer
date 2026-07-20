@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { ObjectSpec } from '../objects/presets';
 import { GRAVITY, GRID_SIZE } from '../sim/mlsMpmSimulator';
 
 /**
@@ -50,13 +51,14 @@ export interface ThrowFeelKnobs {
   originHeight: number;
 }
 
-/** Throw-object selector state (panel Objects folder + spawn-on-release). */
+/**
+ * Throw-object selection (plan 04-03): shared mutable active ObjectSpec.
+ * Panel preset dropdown / custom builder write `active`; Shift-drag release
+ * reads it. Replaces the ad-hoc shape/relDensity/temperature selector.
+ */
 export interface ThrowObjectSelection {
-  shape: 'sphere' | 'box';
-  /** 0.5 floater / 1.0 neutral / 3.0 sinker. */
-  relDensity: number;
-  /** ambient → heater temp; frozen → T=0. */
-  temperature: 'ambient' | 'frozen';
+  /** Spec currently thrown by Shift-drag (preset or custom). */
+  active: ObjectSpec;
 }
 
 export interface ThrowControlOptions {
@@ -70,8 +72,8 @@ export interface ThrowControlOptions {
   feel: ThrowFeelKnobs;
   selection: ThrowObjectSelection;
   /**
-   * Spawn with (origin normalized, v in grid-units/s). Caller applies
-   * selected shape/relDensity/temperature via the existing spawn helper.
+   * Spawn with (origin normalized, v in grid-units/s). Caller spreads
+   * selection.active into spawnBody (including moisture + temperature).
    */
   onThrow: (origin: THREE.Vector3, velocityGu: THREE.Vector3) => void;
 }

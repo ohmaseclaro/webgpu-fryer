@@ -377,7 +377,7 @@ Render additions: body instanced meshes (few hundred tris) + preview Line ≈ no
 | A7 | quaternion/inertia math in plain TSL compiles and runs on both Dawn and WebKit WGSL | Code Examples | wgslFn escape hatch pre-authorized; math is branch-free vec4 ops, lower-risk than the Loop-heavy filter TSL that already passed Safari |
 | A8 | 1-step-stale body-body contacts (reads at kernel start) don't visibly misbehave at ≤8 slow bodies | Pattern 1 | Upgrade path: two-pass contact (compute pushouts into bins, apply next kernel) — ~half a day |
 
-## Open Questions
+## Open Questions (RESOLVED — each carries a Recommendation implemented by a plan task; see plan cross-refs below)
 
 1. **Coupling stiffness at hard entry: is mixing alone crisp enough for the biggest splashes?**
    - What we know: mixing transfers the full momentum budget; imparted fluid speed saturates at the CFL cap; Splash-class visuals come from mass, not speed.

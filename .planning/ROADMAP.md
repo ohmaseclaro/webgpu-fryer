@@ -68,7 +68,14 @@ Plans:
   2. A hard flick produces a big splash with waves propagating across the surface; a gentle lower produces only a small ripple — splash magnitude scales with entry velocity, angle, and mass
   3. Dense objects sink and light objects float and bob, with continuous displacement and drag while immersed; every object settles to a stable rest with no energy injection or perpetual jitter
   4. A cold or frozen object creates a local cool zone visible in the temperature heatmap that convection carries and mixes away
-**Plans**: TBD
+**Plans**: 5 plans
+
+Plans:
+- [ ] 03-01-PLAN.md — Rigid-body foundation: SDF module, body/bins buffers, spawn/clear kernels, ballistic 6-DOF integrate, instanced rendering into sceneRT, drop buttons, zero-cost idle path
+- [ ] 03-02-PLAN.md — Two-way coupling: solidScatter (mass/momentum/temp) → solidGather + impulse bins → rigidIntegrate apply + g2p body pushout; emergent splash/float/sink
+- [ ] 03-03-PLAN.md — Settle-stability gates (body diag, recorded floor, Archimedes ratio, escalation protocol) + HEAT-04 cold-ingot test
+- [ ] 03-04-PLAN.md — Box shape + torque/tumbling + body-body contact + perf gate (8-body loaded ≤13.33ms AND zero-body idle == Phase 2 baseline)
+- [ ] 03-05-PLAN.md — Shift-drag aim + trajectory preview arc + spawn on release; phase exit live UAT + Safari smoke
 
 ### Phase 4: Bubbling & Object Library
 **Goal**: Physically true bubbling completes the fryer — clean oil shimmers, moist food erupts — with a full preset library, custom builder, and curated controls

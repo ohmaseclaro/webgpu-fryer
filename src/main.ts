@@ -158,14 +158,25 @@ async function main(): Promise<void> {
 
   // OBJ drop helper (plan 03-01): sphere of radius 3 grid cells released at
   // rest from the basin center, above the oil. relDensity is the GUI dial.
-  const dropBody = (relDensity: number): void => {
+  const dropBody = (relDensity: number, temperature = 0): void => {
     sim.spawnBody(renderer, {
       position: new THREE.Vector3(0.5, 0.75, 0.5),
       velocity: new THREE.Vector3(),
       shapeParams: new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0),
       relDensity,
-      temperature: 0,
+      temperature,
     });
+  };
+
+  // HEAT-04 frozen-sphere preset (plan 03-03): T_body = 0 in a hot basin is
+  // a strong relative cold zone (no negative T — [0,1.05] clamp untouched).
+  // kBodyHeatRate = 0.05 (10× below the 0.5 default) so the cool halo /
+  // descending plume persists ~10 s+ for slice-view evidence; orchestrator
+  // tunes live if needed. relDensity 1.05 = slow sinker through the slice.
+  const FROZEN_BODY_HEAT_RATE = 0.05;
+  const dropFrozenSphere = (): void => {
+    sim.kBodyHeatRateUniform.value = FROZEN_BODY_HEAT_RATE;
+    dropBody(1.05, 0);
   };
 
   // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
@@ -190,6 +201,7 @@ async function main(): Promise<void> {
     objects: {
       dropFloater: () => dropBody(0.5),
       dropSinker: () => dropBody(3.0),
+      dropFrozenSphere,
     },
     rigid: {
       throwSpeedClamp: sim.throwSpeedClampUniform,

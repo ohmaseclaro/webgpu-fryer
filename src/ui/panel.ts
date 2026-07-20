@@ -28,8 +28,13 @@ export interface PanelOptions {
   };
   /** Particle color mode: 0 = velocity ramp, 1 = temperature ramp (HEAT-05). */
   particleColorModeUniform: { value: number };
-  /** Rigid-body drop actions (plan 03-01): fixed spawn above the oil. */
-  objects: { dropFloater: () => void; dropSinker: () => void };
+  /** Rigid-body drop actions (plan 03-01 + 03-03 frozen preset). */
+  objects: {
+    dropFloater: () => void;
+    dropSinker: () => void;
+    /** HEAT-04: T=0 slow sinker with low kBodyHeatRate (cool halo persists). */
+    dropFrozenSphere: () => void;
+  };
   /** Rigid tunables (knob discipline — every non-physical constant a knob). */
   rigid: {
     throwSpeedClamp: { value: number };
@@ -160,11 +165,11 @@ export function createPanel({
     .listen()
     .disable();
 
-  // OBJ (plan 03-01): drop test bodies from a fixed point above the oil.
-  // Ballistic this plan — coupling arrives in 03-02.
+  // OBJ (plan 03-01 + 03-03): drop test bodies from a fixed point above the oil.
   const objectsFolder = gui.addFolder('Objects');
   objectsFolder.add(objects, 'dropFloater').name('Drop floater (ρ 0.5)');
   objectsFolder.add(objects, 'dropSinker').name('Drop sinker (ρ 3.0)');
+  objectsFolder.add(objects, 'dropFrozenSphere').name('Drop frozen sphere');
 
   const debugFolder = gui.addFolder('Debug');
 

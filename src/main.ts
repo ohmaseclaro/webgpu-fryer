@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import WebGPU from 'three/addons/capabilities/WebGPU.js';
 import { TimeControl } from './controls/timeControl';
 import { createBasin } from './render/basin';
+import { createBodyView } from './render/bodyView';
 import { FluidSurface } from './render/fluidSurface';
 import { createParticleView } from './render/particleView';
 import { createTempSliceView } from './render/tempSliceView';
@@ -87,6 +88,13 @@ async function main(): Promise<void> {
   const particleView = createParticleView(sim);
   scene.add(particleView.points);
 
+  // Rigid bodies (plan 03-01): instanced mesh reading the GPU body buffer.
+  // Lives in the MAIN scene, so it renders in BOTH modes with no per-frame
+  // update — particle mode draws the scene directly, surface mode draws it
+  // into sceneRT, which gives submerged bodies refraction/occlusion for free.
+  const bodyView = createBodyView(sim);
+  scene.add(bodyView);
+
   // REND-03: velocity-arrow debug view (default hidden, Debug folder toggle).
   const velocityView = createVelocityView(sim);
   scene.add(velocityView);
@@ -148,6 +156,18 @@ async function main(): Promise<void> {
     void resetAll();
   };
 
+  // OBJ drop helper (plan 03-01): sphere of radius 3 grid cells released at
+  // rest from the basin center, above the oil. relDensity is the GUI dial.
+  const dropBody = (relDensity: number): void => {
+    sim.spawnBody(renderer, {
+      position: new THREE.Vector3(0.5, 0.75, 0.5),
+      velocity: new THREE.Vector3(),
+      shapeParams: new THREE.Vector4(3 / GRID_SIZE, 0, 0, 0),
+      relDensity,
+      temperature: 0,
+    });
+  };
+
   // UI-03 + SIM-04/SIM-05: HUD, pause / time scale / step / reset,
   // particle-count slider + readouts, debug tunables.
   const panel = createPanel({
@@ -167,6 +187,14 @@ async function main(): Promise<void> {
       muMax: sim.muMaxUniform,
     },
     particleColorModeUniform: particleView.colorModeUniform,
+    objects: {
+      dropFloater: () => dropBody(0.5),
+      dropSinker: () => dropBody(3.0),
+    },
+    rigid: {
+      throwSpeedClamp: sim.throwSpeedClampUniform,
+      restitution: sim.restitutionUniform,
+    },
     surface: {
       initialMode: renderMode.mode,
       setMode: setRenderMode,

@@ -28,6 +28,10 @@ export interface PanelOptions {
   };
   /** Particle color mode: 0 = velocity ramp, 1 = temperature ramp (HEAT-05). */
   particleColorModeUniform: { value: number };
+  /** Rigid-body drop actions (plan 03-01): fixed spawn above the oil. */
+  objects: { dropFloater: () => void; dropSinker: () => void };
+  /** Rigid tunables (knob discipline — every non-physical constant a knob). */
+  rigid: { throwSpeedClamp: { value: number }; restitution: { value: number } };
   /** REND-02 render-mode toggle + SSF tuning knobs (Debug folder). */
   surface: {
     initialMode: 'surface' | 'particles';
@@ -73,6 +77,8 @@ export function createPanel({
   heaterTempUniform,
   thermal,
   particleColorModeUniform,
+  objects,
+  rigid,
   surface,
   hasTimestampQuery,
   initialParticleCount,
@@ -133,7 +139,17 @@ export function createPanel({
     .listen()
     .disable();
 
+  // OBJ (plan 03-01): drop test bodies from a fixed point above the oil.
+  // Ballistic this plan — coupling arrives in 03-02.
+  const objectsFolder = gui.addFolder('Objects');
+  objectsFolder.add(objects, 'dropFloater').name('Drop floater (ρ 0.5)');
+  objectsFolder.add(objects, 'dropSinker').name('Drop sinker (ρ 3.0)');
+
   const debugFolder = gui.addFolder('Debug');
+
+  // Rigid-body tunables (03-01).
+  debugFolder.add(rigid.throwSpeedClamp, 'value', 10, 150, 1).name('throwSpeedClamp');
+  debugFolder.add(rigid.restitution, 'value', 0, 1, 0.01).name('restitution');
 
   debugFolder
     .add(surface.fluidSurface.spriteRadiusUniform, 'value', 0.002, 0.02, 0.0005)

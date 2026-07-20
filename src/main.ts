@@ -15,6 +15,25 @@ import { createPanel } from './ui/panel';
 // Sim domain is normalized [0,1]^3; the basin center sits at ~(0.5, 0.3, 0.5).
 const BASIN_CENTER = new THREE.Vector3(0.5, 0.3, 0.5);
 
+// --- Resilience constants (viewport / frame-error / device-loss recovery) ---
+/** Minimum CSS pixel size passed to setSize / fluidSurface.resize — never 0. */
+const VIEWPORT_MIN = 1;
+/** Safe size used when booting against a degenerate (0×0) pane so WebGPU
+ * never initializes empty textures (D1). Real dimensions replace this via
+ * ResizeObserver once the layout becomes valid. */
+const BOOT_FALLBACK_W = 640;
+const BOOT_FALLBACK_H = 360;
+/** Projection-matrix aspect when height is unusable — never NaN (D2). */
+const ASPECT_FALLBACK = 16 / 9;
+/** Consecutive frame-body throws before escalating to full recovery (D5). */
+const FRAME_ERROR_ESCALATE_AFTER = 10;
+/** Minimum gap between identical frame-error console logs (ms). */
+const FRAME_ERROR_LOG_INTERVAL_MS = 2000;
+/** Bounded exponential backoff between recovery attempts (D6): 250→500→1s→2s→4s,
+ * then capped. Retries forever — never give up. */
+const RECOVERY_BACKOFF_START_MS = 250;
+const RECOVERY_BACKOFF_CAP_MS = 8000;
+
 function showOverlay(title: string, detail?: HTMLElement | string): void {
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -31,12 +50,96 @@ function showOverlay(title: string, detail?: HTMLElement | string): void {
   document.body.appendChild(overlay);
 }
 
-async function main(): Promise<void> {
-  // SIM-06: gate on WebGPU before constructing anything renderer-related.
-  if (WebGPU.isAvailable() === false) {
-    showOverlay('This simulation requires WebGPU', WebGPU.getErrorMessage());
-    return;
+/** Non-blocking status toast — self-cleared on successful re-boot (D6). */
+function showStatusBanner(message: string): HTMLElement {
+  let el = document.querySelector('.status-banner') as HTMLElement | null;
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'status-banner';
+    document.body.appendChild(el);
   }
+  el.textContent = message;
+  return el;
+}
+
+function clearStatusBanner(): void {
+  document.querySelector('.status-banner')?.remove();
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Single clamped viewport authority (D1/D2/D3). Prefers the canvas client
+ * box, then documentElement, then window.inner*. `valid` is false when either
+ * dimension is < 1 or non-finite — callers must not feed those into WebGPU.
+ */
+function readViewport(canvas?: HTMLElement | null): {
+  w: number;
+  h: number;
+  valid: boolean;
+} {
+  let rawW = 0;
+  let rawH = 0;
+  if (canvas) {
+    rawW = canvas.clientWidth;
+    rawH = canvas.clientHeight;
+  }
+  if (!(rawW >= 1 && rawH >= 1)) {
+    rawW = document.documentElement.clientWidth || window.innerWidth || 0;
+    rawH = document.documentElement.clientHeight || window.innerHeight || 0;
+  }
+  const valid =
+    Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 1 && rawH >= 1;
+  if (!valid) {
+    return { w: VIEWPORT_MIN, h: VIEWPORT_MIN, valid: false };
+  }
+  return {
+    w: Math.max(VIEWPORT_MIN, Math.floor(rawW)),
+    h: Math.max(VIEWPORT_MIN, Math.floor(rawH)),
+    valid: true,
+  };
+}
+
+function aspectFor(w: number, h: number): number {
+  if (!(h >= 1) || !(w >= 1) || !Number.isFinite(w) || !Number.isFinite(h)) {
+    return ASPECT_FALLBACK;
+  }
+  return w / h;
+}
+
+interface Session {
+  /** Tear down GPU + DOM + observers. Idempotent. */
+  dispose: () => void;
+  /** Settles when the context is dead and a re-boot is required. */
+  fatal: Promise<string>;
+}
+
+/**
+ * Build one full simulation session. Never calls renderer.init() against 0×0:
+ * degenerate viewports boot at BOOT_FALLBACK_* then resize up when valid (D1).
+ * main.ts remains the sole renderer.compute / renderer.render caller.
+ */
+async function boot(): Promise<Session> {
+  let fatalFired = false;
+  let disposed = false;
+  let resolveFatal!: (reason: string) => void;
+  const fatal = new Promise<string>((resolve) => {
+    resolveFatal = resolve;
+  });
+
+  const signalFatal = (reason: string): void => {
+    if (disposed || fatalFired) return;
+    fatalFired = true;
+    console.warn(`[resilience] fatal: ${reason} — scheduling recovery`);
+    resolveFatal(reason);
+  };
+
+  // Prefer live layout; fall back to a safe non-zero size so init is valid.
+  const bootVp = readViewport(document.documentElement);
+  const initW = bootVp.valid ? bootVp.w : BOOT_FALLBACK_W;
+  const initH = bootVp.valid ? bootVp.h : BOOT_FALLBACK_H;
 
   const renderer = new THREE.WebGPURenderer({
     antialias: true,
@@ -44,23 +147,31 @@ async function main(): Promise<void> {
     requiredLimits: { maxStorageBuffersInVertexStage: 1 },
   });
   renderer.setPixelRatio(window.devicePixelRatio);
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  // Clamped — never 0×0 into WebGPU (D1).
+  renderer.setSize(initW, initH);
   await renderer.init();
   document.body.appendChild(renderer.domElement);
 
-  // Device-loss skeleton: log + message only. Full pipeline rebuild is Phase 4 scope.
   const device = (renderer.backend as unknown as { device?: GPUDevice }).device;
-  device?.lost.then((info) => {
-    console.error(`GPU device lost (${info.reason}): ${info.message}`);
-    showOverlay('GPU device lost — reload the page');
-  });
+  if (device) {
+    // D6: device loss → automatic recovery (sleep/wake, driver reset, reclaim).
+    void device.lost.then((info) => {
+      console.error(`GPU device lost (${info.reason}): ${info.message}`);
+      signalFatal(`device-lost:${info.reason}`);
+    });
+    // D7: poisoned pipelines surface here; escalate to full rebuild.
+    device.onuncapturederror = (event: GPUUncapturedErrorEvent) => {
+      console.error('[resilience] uncaptured GPU error:', event.error);
+      signalFatal('uncapturederror');
+    };
+  }
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x14161a);
 
   const camera = new THREE.PerspectiveCamera(
     40,
-    window.innerWidth / window.innerHeight,
+    aspectFor(initW, initH),
     0.01,
     10,
   );
@@ -119,7 +230,7 @@ async function main(): Promise<void> {
   // frame-loop BRANCH (research Pattern 6): particle mode renders the scene
   // straight to screen and encodes ZERO SSF passes.
   const fluidSurface = new FluidSurface(sim, envTexture);
-  fluidSurface.resize(window.innerWidth, window.innerHeight);
+  fluidSurface.resize(initW, initH);
   type RenderMode = 'surface' | 'particles';
   const renderMode = { mode: 'surface' as RenderMode };
   const setRenderMode = (m: RenderMode): void => {
@@ -224,6 +335,38 @@ async function main(): Promise<void> {
     tempSliceView,
   });
 
+  // --- Viewport sizing: coalesce ResizeObserver + window resize to 1/frame (D3/D8) ---
+  let appliedW = initW;
+  let appliedH = initH;
+  let renderable = bootVp.valid; // D4: suspend while degenerate
+  let pendingResize = true; // re-measure once canvas is in the DOM
+
+  const applyViewport = (): void => {
+    const vp = readViewport(renderer.domElement);
+    if (!vp.valid) {
+      renderable = false;
+      return;
+    }
+    renderable = true;
+    if (vp.w === appliedW && vp.h === appliedH) return;
+    appliedW = vp.w;
+    appliedH = vp.h;
+    camera.aspect = aspectFor(vp.w, vp.h);
+    camera.updateProjectionMatrix();
+    renderer.setSize(vp.w, vp.h);
+    // Pitfall 7: every SSF render target resizes through this one entry point.
+    fluidSurface.resize(vp.w, vp.h);
+  };
+
+  const markResizeDirty = (): void => {
+    pendingResize = true;
+  };
+
+  const resizeObserver = new ResizeObserver(markResizeDirty);
+  resizeObserver.observe(renderer.domElement);
+  resizeObserver.observe(document.body);
+  window.addEventListener('resize', markResizeDirty);
+
   if (import.meta.env.DEV) {
     // Numeric camera-bounds probe for live UAT (dev server only).
     (window as unknown as Record<string, unknown>).__uatCamera = () => ({
@@ -312,14 +455,6 @@ async function main(): Promise<void> {
     };
   }
 
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    // Pitfall 7: every SSF render target resizes through this one entry point.
-    fluidSurface.resize(window.innerWidth, window.innerHeight);
-  });
-
   // SIM-03 diagnostics (research Pattern 7): every ~30 frames (with a ~0.45s
   // floor so 120 Hz displays still sample ~2/s), clear + reduce into the tiny
   // stats buffer, then fire a NON-blocking readback — only these ~16 bytes
@@ -367,38 +502,69 @@ async function main(): Promise<void> {
     if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
   };
 
+  // D5: contain frame throws; escalate after FRAME_ERROR_ESCALATE_AFTER consecutive.
+  let consecutiveFrameErrors = 0;
+  let lastFrameErrorLog = 0;
+
   const frame = (): void => {
-    controls.update();
-    // The controller grants 0-2 fixed steps per frame.
-    const cpuSimStart = performance.now();
-    timeControl.update(simStep);
-    if (!hasTimestampQuery) {
-      // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
-      panel.readouts.simMs = performance.now() - cpuSimStart;
-    }
-    diagFrame++;
-    if (diagFrame >= 30 && !diagInFlight && performance.now() - diagLastSample >= 450) {
-      diagFrame = 0;
-      diagLastSample = performance.now();
-      sampleDiagnostics();
-    }
-    // REND-02 frame-loop branch: particle mode = plain scene render, zero
-    // SSF pass cost; surface mode = sceneRT → depth sprites → composite.
-    if (renderMode.mode === 'surface') {
-      fluidSurface.render(renderer, scene, camera);
-    } else {
-      renderer.render(scene, camera);
-    }
-    panel.stats.update();
-    // UI-03 sim-ms readout: drain the compute query pool and surface the GPU
-    // compute-pass time (research-verified r185 API).
-    if (hasTimestampQuery) {
-      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE).then(() => {
-        panel.readouts.simMs = renderer.info.compute.timestamp;
-      });
-      void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then(() => {
-        lastRenderMs = renderer.info.render.timestamp;
-      });
+    try {
+      if (pendingResize) {
+        pendingResize = false;
+        applyViewport();
+      }
+
+      // D4: keep the loop alive but skip expensive GPU work while degenerate.
+      if (!renderable) {
+        consecutiveFrameErrors = 0;
+        return;
+      }
+
+      controls.update();
+      // The controller grants 0-2 fixed steps per frame.
+      const cpuSimStart = performance.now();
+      timeControl.update(simStep);
+      if (!hasTimestampQuery) {
+        // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
+        panel.readouts.simMs = performance.now() - cpuSimStart;
+      }
+      diagFrame++;
+      if (diagFrame >= 30 && !diagInFlight && performance.now() - diagLastSample >= 450) {
+        diagFrame = 0;
+        diagLastSample = performance.now();
+        sampleDiagnostics();
+      }
+      // REND-02 frame-loop branch: particle mode = plain scene render, zero
+      // SSF pass cost; surface mode = sceneRT → depth sprites → composite.
+      if (renderMode.mode === 'surface') {
+        fluidSurface.render(renderer, scene, camera);
+      } else {
+        renderer.render(scene, camera);
+      }
+      panel.stats.update();
+      // UI-03 sim-ms readout: drain the compute query pool and surface the GPU
+      // compute-pass time (research-verified r185 API).
+      if (hasTimestampQuery) {
+        void renderer.resolveTimestampsAsync(THREE.TimestampQuery.COMPUTE).then(() => {
+          panel.readouts.simMs = renderer.info.compute.timestamp;
+        });
+        void renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then(() => {
+          lastRenderMs = renderer.info.render.timestamp;
+        });
+      }
+      consecutiveFrameErrors = 0;
+    } catch (err) {
+      consecutiveFrameErrors++;
+      const now = performance.now();
+      if (now - lastFrameErrorLog >= FRAME_ERROR_LOG_INTERVAL_MS) {
+        console.error(
+          `[resilience] frame error (${consecutiveFrameErrors} consecutive):`,
+          err,
+        );
+        lastFrameErrorLog = now;
+      }
+      if (consecutiveFrameErrors >= FRAME_ERROR_ESCALATE_AFTER) {
+        signalFatal('consecutive-frame-errors');
+      }
     }
   };
   renderer.setAnimationLoop(frame);
@@ -419,6 +585,78 @@ async function main(): Promise<void> {
     // Direct simulator access for ad-hoc UAT (diag kernel dispatch etc.).
     (window as unknown as Record<string, unknown>).__uatSim = sim;
   }
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    renderer.setAnimationLoop(null);
+    resizeObserver.disconnect();
+    window.removeEventListener('resize', markResizeDirty);
+    if (device) {
+      device.onuncapturederror = null;
+    }
+    panel.dispose();
+    fluidSurface.dispose();
+    envTexture?.dispose();
+    controls.dispose();
+    // Drop scene GPU resources (geometries / materials) before the renderer.
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = mesh.material;
+      if (mat) {
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat.dispose();
+      }
+    });
+    renderer.dispose();
+    renderer.domElement.remove();
+  };
+
+  return { dispose, fatal };
+}
+
+/**
+ * Supervisor: boot → run until fatal → dispose → backoff → re-boot, forever.
+ * Transient boot failures also retry with the same backoff (D6).
+ */
+async function supervise(): Promise<void> {
+  let backoffMs = RECOVERY_BACKOFF_START_MS;
+
+  for (;;) {
+    let session: Session | null = null;
+    try {
+      session = await boot();
+      // Successful boot — reset backoff and clear any recovery toast.
+      backoffMs = RECOVERY_BACKOFF_START_MS;
+      clearStatusBanner();
+      const reason = await session.fatal;
+      showStatusBanner(`GPU context lost (${reason}) — recovering…`);
+    } catch (err) {
+      console.error('[resilience] boot failed:', err);
+      showStatusBanner(
+        `Failed to start — retrying in ${(backoffMs / 1000).toFixed(1)}s…`,
+      );
+    } finally {
+      try {
+        session?.dispose();
+      } catch (disposeErr) {
+        console.error('[resilience] dispose error:', disposeErr);
+      }
+    }
+
+    await sleep(backoffMs);
+    backoffMs = Math.min(backoffMs * 2, RECOVERY_BACKOFF_CAP_MS);
+  }
+}
+
+async function main(): Promise<void> {
+  // SIM-06: gate on WebGPU before constructing anything renderer-related.
+  if (WebGPU.isAvailable() === false) {
+    showOverlay('This simulation requires WebGPU', WebGPU.getErrorMessage());
+    return;
+  }
+  await supervise();
 }
 
 main().catch((err: unknown) => {

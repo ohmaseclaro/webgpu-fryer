@@ -1212,7 +1212,7 @@ export class MlsMpmSimulator {
     // buoyancy, float/sink, and bob all EMERGE from this exchange — no
     // hand-coded forces anywhere (research anti-pattern list).
     this.solidGatherKernel = Fn(() => {
-      const { b, bodyIdx, mS, xWorld, rGrid, vSample, bodyT } = solidSample();
+      const { bodyIdx, mS, xWorld, rGrid, vSample, bodyT } = solidSample();
 
       // g2p's 3×3×3 B-spline gather over the decoded grid (velocity + mass)
       // and the post-thermal temperature field.
@@ -1255,15 +1255,17 @@ export class MlsMpmSimulator {
       atomicAdd(bin.get('angImpZ'), int(ang.z.mul(BODY_TORQUE_SCALE)));
       atomicAdd(bin.get('heat'), int(mS.mul(tMixed.sub(bodyT)).mul(BODY_HEAT_SCALE)));
 
-      // Submerged test: gathered total mass beyond the body's OWN local
-      // density contribution (coupled density · restDensity) means fluid
-      // shares the sample's cells. Threshold is the submergedThreshold knob
-      // (03-03 diag snaps this into the persistent diag channels).
+      // Submerged test: gathered mass above ~restDensity means this sample
+      // sits in fluid-occupied cells (not a stray corner touch). Uses
+      // restDensity alone — couplingDensityFloor is an exchange-mass floor
+      // for light-body momentum delivery (solidSample), NOT a submersion
+      // detector. Multiplying by max(relDensity, floor) post-recalibration
+      // demanded 2.4× rest density for a ρ0.5 floater and kept subRatio=0
+      // while the body floated half-submerged. (03-03 diag snaps this into
+      // the persistent diag channels.)
       If(
         gatheredMass.greaterThan(
-          max(b.get('relDensity'), this.couplingDensityFloorUniform)
-            .mul(this.submergedThresholdUniform)
-            .mul(this.restDensityUniform),
+          this.submergedThresholdUniform.mul(this.restDensityUniform),
         ),
         () => {
           atomicAdd(bin.get('submergedMass'), int(mS.mul(BODY_MASS_SCALE)));

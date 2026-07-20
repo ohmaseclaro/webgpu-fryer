@@ -14,6 +14,15 @@ export const OIL_SURFACE_Y = 0.3;
 const WALL_MIN = 2 / GRID_SIZE;
 const WALL_MAX = (GRID_SIZE - 2) / GRID_SIZE;
 
+/**
+ * Launch-origin clamp inset past the wall band (plan 03-05 / OBJ-02).
+ * ~0.05 keeps a typical body radius inside walls at every camera azimuth;
+ * radial 0.55 offset alone can land past WALL_MAX (measured z≈1.05).
+ */
+const ORIGIN_MARGIN = 0.05;
+const ORIGIN_MIN = WALL_MIN + ORIGIN_MARGIN;
+const ORIGIN_MAX = WALL_MAX - ORIGIN_MARGIN;
+
 const ARC_SAMPLES = 32;
 /** Sample spacing (s) — research Code Example "Trajectory preview". */
 const ARC_DT = 0.06;
@@ -146,7 +155,9 @@ export function createThrowControl(opts: ThrowControlOptions): ThrowControl {
 
   /**
    * Launch origin: basinCenter + normalize(cameraXZ − basinCenterXZ)·0.55,
-   * y = originHeight (research Pattern 6).
+   * y = originHeight (research Pattern 6). Clamp xz into the wall band so
+   * sample 0 is never outside (OBJ-02: unclamped offset reaches ~1.05 →
+   * arc trim leaves drawRangeCount=1 → preview never visible).
    */
   const computeOrigin = (out: THREE.Vector3): void => {
     tmpXZ.set(
@@ -164,6 +175,8 @@ export function createThrowControl(opts: ThrowControlOptions): ThrowControl {
       feel.originHeight,
       basinCenter.z + tmpXZ.z * 0.55,
     );
+    out.x = THREE.MathUtils.clamp(out.x, ORIGIN_MIN, ORIGIN_MAX);
+    out.z = THREE.MathUtils.clamp(out.z, ORIGIN_MIN, ORIGIN_MAX);
   };
 
   /**
@@ -310,7 +323,14 @@ export function createThrowControl(opts: ThrowControlOptions): ThrowControl {
     dragStart.set(e.clientX, e.clientY);
     dragNow.copy(dragStart);
     controls.enabled = false;
-    canvas.setPointerCapture(e.pointerId);
+    // Best-effort: NotFoundError if pointerId is no longer active (synthetic
+    // UAT / race with release). Must not abort after aiming=true left
+    // controls disabled — endAim/dispose restore; capture must not skip updateArc.
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture is best-effort */
+    }
     updateArc();
     e.preventDefault();
     e.stopPropagation();

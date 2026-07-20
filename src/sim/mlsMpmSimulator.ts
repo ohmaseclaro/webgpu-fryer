@@ -20,6 +20,7 @@ import {
   max,
   min,
   mix,
+  normalize,
   pow,
   select,
   step,
@@ -29,6 +30,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
+import { qMul } from './sdf';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type TslNode = any;
@@ -217,8 +219,19 @@ export class MlsMpmSimulator {
   /** CPU high-water mark of occupied slots. main.ts skips ALL rigid/coupling
    * dispatches when 0 — the mandatory zero-cost idle path (Pitfall 6). */
   activeBodyCount = 0;
+
+  private readonly rigidIntegrateKernel: Kernel;
   /** Uniform mirror of activeBodyCount (bounds the g2p pushout loop, 03-02). */
   readonly activeBodyCountUniform = uniform(0, 'int');
+
+  /** Body speed cap, grid-units/s (Pitfall 4 — derived from geometry, never
+   * vibes): 90 gu/s = 1.5 cells/substep at dt = 1/60, so a sphere of radius
+   * ≥ 2.5 cells still overlaps its previous footprint every substep — the
+   * 03-02 coupling can never be outrun by a legal throw. */
+  readonly throwSpeedClampUniform = uniform(90);
+  /** Rigid-contact restitution (basin walls now; body-body in 03-02). Bounce
+   * belongs to rigid contacts ONLY — the fluid exchange is inelastic mixing. */
+  readonly restitutionUniform = uniform(0.15);
 
   private readonly spawnSlotUniform = uniform(0, 'int');
   private readonly spawnPosUniform = uniform(new THREE.Vector3());
@@ -815,7 +828,9 @@ export class MlsMpmSimulator {
       shapeParams: { type: 'vec4' }, // radius / half-extents, normalized units
       relDensity: { type: 'float' }, // ρ_body/ρ_oil — the float/sink dial
       temperature: { type: 'float' }, // normalized [0,1], same scale as fluid T
-      active: { type: 'int' }, // 0 = free slot
+      // Field named `alive`, not `active` — `active` is a RESERVED KEYWORD
+      // in WGSL and fails shader-module creation (found live in 03-01 UAT).
+      alive: { type: 'int' }, // 0 = free slot
     });
     this.bodyBuffer = instancedArray(MAX_BODIES, bodyStruct);
 
@@ -863,7 +878,7 @@ export class MlsMpmSimulator {
       b.get('shapeParams').assign(this.spawnShapeParamsUniform);
       b.get('relDensity').assign(this.spawnRelDensityUniform);
       b.get('temperature').assign(this.spawnTemperatureUniform);
-      b.get('active').assign(int(1));
+      b.get('alive').assign(int(1));
       zeroBins(this.spawnSlotUniform);
     })()
       .compute(1, [1, 1, 1])
@@ -876,14 +891,103 @@ export class MlsMpmSimulator {
         Return();
       });
       const b = this.bodyBuffer.element(instanceIndex);
-      b.get('active').assign(int(0));
+      b.get('alive').assign(int(0));
       b.get('invMass').assign(0); // 0 while inactive (struct contract)
       zeroBins(instanceIndex);
     })()
       .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
       .setName('clearBodiesKernel');
 
+    // --- rigidIntegrate (plan 03-01: ballistic subset) --------------------
+    // 1 workgroup, MAX_BODIES threads. This plan integrates gravity, the
+    // speed clamp, quaternion rotation, and basin contact; the coupling-bin
+    // decode (impulse/angImp/heat) slots in at the marked point in 03-02.
+    this.rigidIntegrateKernel = Fn(() => {
+      If(instanceIndex.greaterThanEqual(uint(MAX_BODIES)), () => {
+        Return();
+      });
+      const b = this.bodyBuffer.element(instanceIndex);
+      If(b.get('alive').equal(int(0)), () => {
+        Return();
+      });
+
+      const v = b.get('velocity').toVar('v');
+      const pos = b.get('position').toVar('pos');
+      const omega = b.get('omega').toConst('omega');
+
+      // 03-02 SLOT: decode the coupling bins HERE, before gravity —
+      //   v += decodeImpulse(bins) · invMass
+      //   ω += (R·diag(invInertiaLocal)·Rᵀ) · decodeAngImp(bins)
+      //   T_body += decodeHeat(bins) · kBodyHeatRate · invMass · dt
+      // — then atomicStore all 8 bins to 0 at the end of this kernel.
+
+      // Gravity: the SAME uniform the particles use (−96 grid-units/s²
+      // — one gravity constant everywhere, Pitfall 2).
+      v.addAssign(this.gravityUniform.mul(this.dtUniform));
+
+      // Body speed clamp (throwSpeedClamp — see the uniform's derivation).
+      const speed = v.length().toConst('speed');
+      If(speed.greaterThan(this.throwSpeedClampUniform), () => {
+        v.mulAssign(this.throwSpeedClampUniform.div(speed));
+      });
+
+      // Basin contact: the clampToRoundedBox geometry (wall band [2,62],
+      // rounded corners) evaluated at the body BOUNDING SPHERE — the box is
+      // shrunk by the bounding radius so the body SURFACE rests on the
+      // cell-2/62 planes. Velocity reflection (restitution) plus a gentle
+      // penetration-recovery spring — velocity correction, NEVER a position
+      // teleport (energy injection, research anti-pattern).
+      const sp = b.get('shapeParams');
+      const rBound = select(
+        b.get('shapeType').equal(int(0)),
+        sp.x,
+        sp.xyz.length(),
+      ).toConst('rBound');
+      const contactBox = vec3((GRID_SIZE / 2 - WALL_CELLS - CORNER_RADIUS_CELLS) / GRID_SIZE)
+        .sub(rBound)
+        .toConst('contactBox');
+      const rel = pos.sub(0.5).toVar('rel');
+      const pp = step(contactBox, rel.abs())
+        .mul(rel.sub(contactBox.mul(rel.sign())))
+        .toVar('pp');
+      const dist = pp.length().sub(CORNER_RADIUS_CELLS / GRID_SIZE).toConst('dist');
+      If(dist.greaterThan(0), () => {
+        const n = pp.normalize().negate().toConst('n'); // inward normal
+        const vn = v.dot(n).toConst('vn');
+        If(vn.lessThan(0), () => {
+          // Reflect the outward normal component: vn' = −restitution·vn.
+          v.subAssign(n.mul(vn).mul(this.restitutionUniform.add(1)));
+        });
+        // Recovery spring in grid-units/s: closes residual penetration over
+        // ~1 s (same gentle style as g2p's wall spring).
+        v.addAssign(n.mul(dist.mul(GRID_SIZE)));
+      });
+
+      // Position advection — the ONLY division by GRID_SIZE in the body
+      // path (unit convention at the struct definition).
+      pos.addAssign(v.div(GRID_SIZE).mul(this.dtUniform));
+
+      // Quaternion: q' = normalize(q + 0.5·dt·qMul((ω,0), q)). Unit init at
+      // spawn + normalize every step = the NaN-drift guard (Security Domain).
+      const q = b.get('quaternion').toVar('q');
+      q.assign(normalize(q.add(qMul(vec4(omega, 0), q).mul(this.dtUniform).mul(0.5))));
+
+      b.get('position').assign(pos);
+      b.get('velocity').assign(v);
+      b.get('quaternion').assign(q);
+    })()
+      .compute(MAX_BODIES, [MAX_BODIES, 1, 1])
+      .setName('rigidIntegrateKernel');
+
     this.setParticleCount(DEFAULT_PARTICLE_COUNT);
+  }
+
+  /** Dispatch the rigid integrate kernel for one granted fixed step (after
+   * g2p). The caller (main.ts, sole compute owner) MUST skip this entirely
+   * when activeBodyCount === 0 — the zero-cost idle path (Pitfall 6).
+   * dtUniform is already set by step(). */
+  stepBodies(renderer: THREE.WebGPURenderer): void {
+    renderer.compute(this.rigidIntegrateKernel);
   }
 
   /**

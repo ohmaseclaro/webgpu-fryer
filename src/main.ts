@@ -8,7 +8,7 @@ import { FluidSurface } from './render/fluidSurface';
 import { createParticleView } from './render/particleView';
 import { createTempSliceView } from './render/tempSliceView';
 import { createVelocityView } from './render/velocityView';
-import { MlsMpmSimulator } from './sim/mlsMpmSimulator';
+import { GRID_SIZE, MlsMpmSimulator } from './sim/mlsMpmSimulator';
 import { createPanel } from './ui/panel';
 
 // Sim domain is normalized [0,1]^3; the basin center sits at ~(0.5, 0.3, 0.5).
@@ -222,7 +222,49 @@ async function main(): Promise<void> {
       hasTimestampQuery,
       restDensity: sim.restDensityUniform.value,
       simNumParticles: sim.numParticles,
+      activeBodyCount: sim.activeBodyCount,
     });
+    // Deterministic body spawn probe (plan 03-01 UAT — same pattern as
+    // __uatFrame): spawns via the GPU spawn kernel, before the GUI exists.
+    // radius in GRID CELLS (default 3), velocity in grid-units/s.
+    (window as unknown as Record<string, unknown>).__uatSpawnBody = (opts?: {
+      x?: number;
+      y?: number;
+      z?: number;
+      vx?: number;
+      vy?: number;
+      vz?: number;
+      radius?: number;
+      relDensity?: number;
+      temperature?: number;
+    }) => {
+      const o = opts ?? {};
+      sim.spawnBody(renderer, {
+        position: new THREE.Vector3(o.x ?? 0.5, o.y ?? 0.75, o.z ?? 0.5),
+        velocity: new THREE.Vector3(o.vx ?? 0, o.vy ?? 0, o.vz ?? 0),
+        shapeParams: new THREE.Vector4((o.radius ?? 3) / GRID_SIZE, 0, 0, 0),
+        relDensity: o.relDensity ?? 1,
+        temperature: o.temperature ?? 0,
+      });
+      return sim.activeBodyCount;
+    };
+    // Body-state readback (dev-only UAT evidence; production rendering reads
+    // the buffer via positionNode with zero readback). WGSL struct layout:
+    // 112 bytes/slot — position@0, quaternion@16, velocity@32, active@104.
+    (window as unknown as Record<string, unknown>).__uatBodyState = async (slot = 0) => {
+      const buffer = await renderer.getArrayBufferAsync(
+        sim.bodyBuffer.value as THREE.StorageBufferAttribute,
+      );
+      const f = new Float32Array(buffer);
+      const iv = new Int32Array(buffer);
+      const base = slot * 28;
+      return {
+        position: [f[base], f[base + 1], f[base + 2]],
+        quaternion: [f[base + 4], f[base + 5], f[base + 6], f[base + 7]],
+        velocity: [f[base + 8], f[base + 9], f[base + 10]],
+        active: iv[base + 26],
+      };
+    };
   }
 
   window.addEventListener('resize', () => {
@@ -271,7 +313,15 @@ async function main(): Promise<void> {
     // the dt uniform and runs the 5-kernel chain via sim.step. main.ts stays
     // the sole renderer.compute caller (research responsibility map).
     const cpuSimStart = performance.now();
-    timeControl.update((dt) => sim.step(renderer, dt));
+    timeControl.update((dt) => {
+      sim.step(renderer, dt);
+      // Rigid bodies integrate inside granted fixed steps only, after g2p —
+      // pause/slow-mo/single-step apply to bodies for free. Zero-cost idle
+      // path (research Pitfall 6): with activeBodyCount === 0 the rigid
+      // kernel is not dispatched AT ALL (CPU branch), so zero-body sim-ms
+      // stays exactly at the Phase 2 baseline.
+      if (sim.activeBodyCount > 0) sim.stepBodies(renderer);
+    });
     if (!hasTimestampQuery) {
       // Approximate (encode-side) timing, honestly labeled "sim ms (CPU)".
       panel.readouts.simMs = performance.now() - cpuSimStart;

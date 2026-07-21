@@ -6,6 +6,15 @@ Runs entirely in the browser on WebGPU compute. Heat the oil, throw food in, and
 
 > Codename: **Fritadeira** (Portuguese for "fryer").
 
+![Hot golden oil shimmering with faint micro-bubbles](docs/screenshots/01-hot-oil.jpg)
+
+| Food coupled to the oil | The temperature field driving it |
+|---|---|
+| ![An object floating in the agitated golden oil](docs/screenshots/02-food-in-oil.jpg) | ![Cross-section heatmap showing hot oil and rising convection plumes](docs/screenshots/03-temperature-slice.jpg) |
+| Objects splash, float, sink, and bob — all from two-way coupling. | A debug slice of the live temperature field: warm plumes rise from the heater, convection emerges on its own. |
+
+*Real-time captures from the running simulation.*
+
 ---
 
 ## The idea
